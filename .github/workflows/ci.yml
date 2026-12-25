@@ -8,10 +8,13 @@ permissions:
   contents: read
 
 env:
-  # The race detector for every package but SQLite's (modernc.org is C
-  # translated to Go): instrumenting the engine made the database tests
-  # several times slower, and races inside it are not what they look for.
-  RACE: -race -gcflags=modernc.org/...=-race=false
+  # The race detector for every package but SQLite's engine (C
+  # translated to Go): instrumenting it made the database tests several
+  # times slower, and races inside it are not what they look for. Only
+  # that package: the rest of modernc.org uses sync.Map, and the linker
+  # may pick its uninstrumented copy of that generic code for the whole
+  # binary, which reports races that are not there.
+  RACE: -race -gcflags=modernc.org/sqlite/lib=-race=false
 
 jobs:
   # Split in two: internal/cli alone takes most of a runner, and sharing
