@@ -57,8 +57,8 @@ func TestUnreachableFriendAlertedThroughHookWebhookAndStatus(t *testing.T) {
 	defer srv.Close()
 
 	n.tuneAlerts = func(s *alert.Service) { s.Interval = 20 * time.Millisecond }
-	stop := n.serveLogged("--alerts-command", hook, "--alerts-webhook", srv.URL+"/ping/s3cr3t",
-		"--alerts-unreachable-after", "6h")
+	stop := n.serveLogged("LENDISK_ALERTS_COMMAND="+hook, "LENDISK_ALERTS_WEBHOOK="+srv.URL+"/ping/s3cr3t",
+		"LENDISK_ALERTS_UNREACHABLE_AFTER=6h")
 	var hooked []byte
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -120,7 +120,7 @@ func TestServeRefusesAnAlertCommandItCannotRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{hook + " --topic backups", plain} {
-		code, _, errOut := n.run("", "", "serve", "--alerts-command", bad)
+		code, _, errOut := n.run("", "", "serve", "LENDISK_ALERTS_COMMAND="+bad)
 		if code == 0 || !strings.Contains(errOut, "alerts.command must be the path to one program, with no arguments; put arguments in a small script") {
 			t.Errorf("serve with alerts.command %q: exit %d\n%s", bad, code, errOut)
 		}

@@ -47,7 +47,7 @@ func TestTheDefaultLendingCapIsWhatTheStoreHolds(t *testing.T) {
 	if code, _, e := n.run("", "", "peer", "quota", b, "55G"); code != 0 {
 		t.Fatalf("a number that fits the store: %s", e)
 	}
-	if code, _, e := n.run("", "", "peer", "quota", b, "56G", "--lending-max-total", "200G"); code != 0 {
+	if code, _, e := n.run("", "", "peer", "quota", b, "56G", "LENDISK_LENDING_MAX_TOTAL=200G"); code != 0 {
 		t.Fatalf("lending.max_total set above the store: %s", e)
 	}
 	_, text, _ := n.run("", "", "peer", "list")
@@ -58,7 +58,7 @@ func TestTheDefaultLendingCapIsWhatTheStoreHolds(t *testing.T) {
 	if st.Lending == nil || st.Lending.MaxTotal != 95<<30 || st.Lending.Numbers != 96<<30 || st.Lending.From != capDisk {
 		t.Fatalf("status lending %+v", st.Lending)
 	}
-	_, out, _ := n.run("", "", "status", "--json", "--lending-max-total", "300G")
+	_, out, _ := n.run("", "", "status", "--json", "LENDISK_LENDING_MAX_TOTAL=300G")
 	var set Status
 	if err := json.Unmarshal([]byte(out), &set); err != nil || set.Lending == nil || set.Lending.MaxTotal != 300<<30 || set.Lending.From != capSet {
 		t.Fatalf("status with lending.max_total set: %v %+v", err, set.Lending)
@@ -76,7 +76,7 @@ func TestPeerAddRefusesANumberPastTheCap(t *testing.T) {
 	inviter, n := friendNode(t), friendNode(t)
 	befriendDirect(t, n, 50<<30, 1)
 	s := inviter.invite("--quota", "10G") // not serving: the refusal comes first
-	code, out, e := n.run("60G\n", "", "peer", "add", s, "--lending-max-total", "100G")
+	code, out, e := n.run("60G\n", "", "peer", "add", s, "LENDISK_LENDING_MAX_TOTAL=100G")
 	if code != 1 || !strings.Contains(e, "at most 100G (lending.max_total)") || !strings.Contains(e, "at most 50G more") {
 		t.Fatalf("peer add past the cap: %d %s%s", code, out, e)
 	}

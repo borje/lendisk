@@ -28,7 +28,7 @@ func TestBucketAddCopiesAndTheCopiesOneWarning(t *testing.T) {
 	if strings.Contains(out, "Warning: copies") {
 		t.Fatalf("warning at copies 3:\n%s", out)
 	}
-	for _, args := range [][]string{{"flag", "--copies", "1"}, {"setting", "--replication-copies", "1"}} {
+	for _, args := range [][]string{{"flag", "--copies", "1"}, {"setting", "LENDISK_REPLICATION_COPIES=1"}} {
 		code, out, errOut := n.run("", "", append([]string{"bucket", "add", args[0], "--profile", "restic"}, args[1:]...)...)
 		if code != 0 || !strings.Contains(out, "copies 1") || !strings.Contains(out, singleCopyWarning) {
 			t.Fatalf("bucket add with %v (%d %s):\n%s", args[1:], code, errOut, out)
@@ -119,11 +119,11 @@ func TestStatusWarnsOfAOneFriendPool(t *testing.T) {
 	}
 	db.Close()
 	check(1, true) // C is gone past replace_after
-	// With reroute_after 10 days C is not even unreachable yet: status
-	// counts the pool as the daemon would.
-	_, out, errOut := n.run("", "", "status", "--json", "--replication-reroute-after", "240h")
+	// With replace_after 10 days C is not gone yet: status counts the
+	// pool as the daemon would.
+	_, out, errOut := n.run("", "", "status", "--json", "LENDISK_REPLICATION_REPLACE_AFTER=240h")
 	if !strings.Contains(out, `"friends": 2`) {
-		t.Fatalf("status with reroute_after 240h (%s):\n%s", errOut, out)
+		t.Fatalf("status with replace_after 240h (%s):\n%s", errOut, out)
 	}
 }
 

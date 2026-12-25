@@ -52,7 +52,7 @@ func (n *node) serveLogged(args ...string) (stop func() string) {
 		beforeRead: n.beforeRead}
 	done := make(chan int)
 	go func() {
-		done <- a.run(append([]string{"serve", "--config", n.config, "--data-dir", n.data, "--endpoint-loopback", "127.0.0.1:0"}, args...))
+		done <- a.runWith(append([]string{"serve", "--config", n.config, "--data-dir", n.data, "LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:0"}, args...))
 	}()
 	deadline := time.After(20 * time.Second)
 	for !strings.Contains(out.String(), "tunnel listening") || !strings.Contains(out.String(), "gateway serving") {

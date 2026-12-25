@@ -114,6 +114,7 @@ see docs/restore-without-lendisk.md.
 			return nil
 		},
 	}
+	a.flags.StorePathFlag(cmd.Flags())
 	cmd.Flags().StringVar(&forPeer, "for", "", "the friend to seed: write what of <bucket> is placed there (its node ID)")
 	cmd.Flags().StringVar(&lent, "lent", "", "the friend's bucket, by its name in this node's store (lent-<id16>-<sealed>)")
 	cmd.Flags().BoolVar(&kopia, "kopia-layout", false, "with --lent: write Kopia's sharded filesystem layout, for a Kopia bucket")

@@ -84,7 +84,8 @@ type Settings struct {
 	Scrub int64
 }
 
-// DefaultPartSize is replication.part_size's default (REPL-6).
+// DefaultPartSize is the part size the daemon uses (REPL-6); no setting
+// changes it.
 const DefaultPartSize = 16 << 20
 
 // PartSize is the part size in force (REPL-6).

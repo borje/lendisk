@@ -25,7 +25,7 @@ const examplesDir = "../../examples"
 // they are checked for keys only, and may use postV1Keys.
 var postV1Examples = map[string]bool{"garage-on-lan": true, "provider-store-vps": true}
 
-var postV1Keys = map[string]bool{"store.endpoint": true, "store.region": true, "store.allow_remote": true}
+var postV1Keys = map[string]bool{"store.backend": true, "store.endpoint": true, "store.region": true, "store.allow_remote": true}
 
 // exampleConfigs is every example's lendisk.toml, by example name.
 func exampleConfigs(t *testing.T) map[string]string {
@@ -142,6 +142,20 @@ func TestCommentedOutSettingsAreRecognised(t *testing.T) {
 		}
 		if got != want {
 			t.Errorf("%q: got %q, want %q", line, got, want)
+		}
+	}
+}
+
+// README's table lists every setting: `--help` shows the few with a flag
+// only (OPS-6).
+func TestREADMEListsEverySetting(t *testing.T) {
+	b, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range settings() {
+		if !strings.Contains(string(b), "`"+s.key+"`") {
+			t.Errorf("README.md does not list %s", s.key)
 		}
 	}
 }

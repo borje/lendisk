@@ -63,7 +63,7 @@ func TestPeerQuotaSetsYourNumberWithinTheMaxTotal(t *testing.T) {
 		}
 	}
 	db.Close()
-	cap := []string{"--lending-max-total", "100G"}
+	cap := []string{"LENDISK_LENDING_MAX_TOTAL=100G"}
 
 	code, out, e := n.run("", "", append([]string{"peer", "quota", b, "60G"}, cap...)...)
 	if code != 1 || !strings.Contains(e, "at most 100G (lending.max_total)") || !strings.Contains(e, "at most 50G more") {
@@ -94,10 +94,10 @@ func TestPeerQuotaSetsYourNumberWithinTheMaxTotal(t *testing.T) {
 	}
 	// An invite's number counts toward the cap too: 70 + 50 + 10 is past
 	// 125G, within 130G.
-	if code, _, e := n.run("", "", "invite", "--quota", "10G", "--lending-max-total", "125G"); code != 1 || !strings.Contains(e, "lending.max_total") {
+	if code, _, e := n.run("", "", "invite", "--quota", "10G", "LENDISK_LENDING_MAX_TOTAL=125G"); code != 1 || !strings.Contains(e, "lending.max_total") {
 		t.Fatalf("an invite past the max total: %d %s", code, e)
 	}
-	if code, _, e := n.run("", "", "invite", "--quota", "10G", "--lending-max-total", "130G"); code != 0 {
+	if code, _, e := n.run("", "", "invite", "--quota", "10G", "LENDISK_LENDING_MAX_TOTAL=130G"); code != 0 {
 		t.Fatalf("an invite within the max total: %s", e)
 	}
 	for _, args := range [][]string{{"not-a-node-id", "1G"}, {b, "0"}, {b, "lots"}, {b}} {

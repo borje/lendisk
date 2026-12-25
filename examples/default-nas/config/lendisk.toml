@@ -37,10 +37,8 @@ listen = "127.0.0.1:9101"   # Prometheus at /metrics (OPS-4); loopback only
 [store]
 # One store serves both roles (D15): Anna's own buckets and every
 # lent-<id>-<sealed> buckets her friends write sit side by side as plain files.
-backend          = "posix"
 path             = "/var/lib/lendisk/store"
 free_space_floor = "5%"      # LEND-2: refuse borrowers' writes below this
-reconcile_every  = "24h"     # EP-14: compare the store with what was captured
 reconcile_delete_limit = 10  # EP-14: more missing than this % deletes nothing until confirmed
 bitrot_sample    = "0.1"     # VER-5: % of the stored bytes hashed a week to find bit-rot
 bitrot_read_limit = "8M"     # VER-5: the sample's disk reads, bytes a second
@@ -74,9 +72,7 @@ max_total     = "600G"       # LEND-1: cap on the sum of Anna's own numbers
 upload_limit   = "20M"       # REPL-7: bytes a second replication sends, all friends together
 # download_limit = "50M"     # REPL-7: what fetching back from friends may use
 schedule       = "01:00-07:00, 12:00-13:00"   # when replication may send (local time)
-part_size      = "16M"       # REPL-6: larger objects go in parts and resume at the next part
 copies         = 2           # EP-6: for `bucket add` without --copies; the default
-reroute_after  = "1h"        # D6: unsent copies at a friend failing this long go elsewhere
 replace_after  = "168h"      # REPL-12: a friend silent this long is no longer room
 overflow_sample = "0.1"      # VER-2: % of the overflow target's bytes downloaded and checked a week
 

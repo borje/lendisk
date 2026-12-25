@@ -25,7 +25,7 @@ Commit subject: what the user can now do, then `(#N)`. Body: short bullets of wh
 - Layout: `cmd/lendisk` is a thin `main`; everything lives under `internal/<area>`. One package per area, named for what it owns.
 - Every package starts with a package comment saying what it owns and the rules a caller must keep.
 - **Pure Go, CGO off.** Builds must stay static for amd64, arm64 and armv7; a dependency that needs cgo is a design decision.
-- **Config:** a setting is a leaf field of `config.Config` with `toml`, `help` and `default` tags; the flag and `LENDISK_*` variable follow automatically. The daemon never writes the config file; anything it learns goes in the state database.
+- **Config:** a setting is a leaf field of `config.Config` with `toml`, `help` and `default` tags; the `LENDISK_*` variable follows automatically. It gets no flag (OPS-6: the list is closed); add it to the README table and an example. The daemon never writes the config file; anything it learns goes in the state database.
 - **State:** `internal/state/migrations.go` is append-only. Add a new `Migration` with the next `Version`; never edit a released one. Add tables and nullable columns only, so the previous minor release still runs (the rule is in the `state` package comment). Two branches adding migrations collide on `Version`: renumber when rebasing.
 - **`status --json`:** add fields and sections; never rename or remove. `StatusSchema` stays 1.
 - **Logging:** `log/slog` passed in, never a global. Daemon logs to stdout, one-shot commands to stderr so stdout stays machine-readable.

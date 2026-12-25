@@ -60,6 +60,7 @@ start the daemon with ` + "`lendisk serve`" + `.`,
 			return a.runRecover(cmd.Context(), typedAddress(args), skipped)
 		},
 	}
+	a.flags.StorePathFlag(cmd.Flags())
 	cmd.Flags().StringSliceVar(&skip, "skip", nil, "a friend's node ID not to ask what it holds now; the daemon asks it later (repeatable)")
 	return cmd
 }
@@ -220,7 +221,7 @@ func (a *app) runRecover(ctx context.Context, addr string, skip map[string]bool)
 		return err
 	}
 	if !cfg.FileExists {
-		if err := writeInitialConfig(cfg, 0, 0); err != nil {
+		if err := a.writeInitialConfig(cfg, 0, 0); err != nil {
 			return err
 		}
 	}

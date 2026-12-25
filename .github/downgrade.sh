@@ -22,7 +22,8 @@ git -C "$ROOT" archive "$PREV" | tar -x -C "$WORK/src"
 (cd "$WORK/src" && CGO_ENABLED=0 go build -o "$WORK/prev" ./cmd/lendisk)
 (cd "$ROOT" && CGO_ENABLED=0 go build -o "$WORK/head" ./cmd/lendisk)
 mkdir -m 0700 "$WORK/c" "$WORK/d"
-cfg=(--config "$WORK/c/lendisk.toml" --data-dir "$WORK/d" --endpoint-loopback 127.0.0.1:0)
+cfg=(--config "$WORK/c/lendisk.toml" --data-dir "$WORK/d")
+export LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:0
 
 # serve BIN: starts the daemon, waits for its S3 endpoint, stops it.
 serve() {

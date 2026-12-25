@@ -37,8 +37,8 @@ func runRelay(t *testing.T, n *node, args ...string) string {
 		serving: func(e string) { entries <- e }}
 	done := make(chan int, 1)
 	go func() {
-		done <- a.run(append([]string{"relay", "--config", n.config, "--data-dir", n.data, "--relay-hostname", "127.0.0.1",
-			"--relay-listen", "127.0.0.1:0", "--relay-stun-port", strconv.Itoa(stun)}, args...))
+		done <- a.runWith(append([]string{"relay", "--config", n.config, "--data-dir", n.data, "LENDISK_RELAY_HOSTNAME=127.0.0.1",
+			"LENDISK_RELAY_LISTEN=127.0.0.1:0", "LENDISK_RELAY_STUN_PORT=" + strconv.Itoa(stun)}, args...))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -95,7 +95,7 @@ func TestRelayCommandReportsItsEntry(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(n.data, "relay")); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("relay dir: %v %v", fi, err)
 	}
-	if code, _, e := n.run("", "", "relay", "--relay-listen", "127.0.0.1:0"); code != 2 || !strings.Contains(e, "relay.hostname") {
+	if code, _, e := n.run("", "", "relay", "LENDISK_RELAY_LISTEN=127.0.0.1:0"); code != 2 || !strings.Contains(e, "relay.hostname") {
 		t.Fatalf("relay without a host name: %d %s", code, e)
 	}
 }
@@ -121,12 +121,12 @@ func TestFriendsThroughASelfHostedRelayOnly(t *testing.T) {
 		}
 		phrases, ids = append(phrases, p), append(ids, id.NodeID().String())
 	}
-	entry := runRelay(t, newNode(t), "--relay-allow", strings.Join(ids, ","))
-	only := []string{"--relays-list", entry}
+	entry := runRelay(t, newNode(t), "LENDISK_RELAY_ALLOW="+strings.Join(ids, ","))
+	only := []string{"LENDISK_RELAYS_LIST=" + entry}
 	an, bn := newNode(t), newNode(t)
 	for i, n := range []*node{an, bn} {
-		n.regions = nil // the relay set the flags name, not a test source
-		n.flags = only
+		n.regions = nil // the relay set the settings name, not a test source
+		n.settings = only
 		if code, _, e := n.run(phrases[i]+"\n", "", "init", "--restore"); code != 0 {
 			t.Fatal(e)
 		}
@@ -163,7 +163,7 @@ func TestPeerAddRefusesAPeerHintRelayUnlessAccepted(t *testing.T) {
 	if len(bn.peers()) != 0 {
 		t.Fatal("a refused peer add stored a friendship")
 	}
-	if code, out, e := bn.run("\n", "", "peer", "add", inv, "--relays-accept-peer-hints", "true"); code != 0 {
+	if code, out, e := bn.run("\n", "", "peer", "add", inv, "LENDISK_RELAYS_ACCEPT_PEER_HINTS=true"); code != 0 {
 		t.Fatalf("peer add with peer hints accepted: %d %s%s", code, out, e)
 	}
 }
@@ -187,7 +187,7 @@ func TestRelayKeysPrintsThisNodeAndItsFriends(t *testing.T) {
 	if want := n.identity().NodeID().String() + "\n" + other + "\n"; code != 0 || out != want {
 		t.Fatalf("relay keys: %d %q %s, want %q", code, out, e, want)
 	}
-	if code, _, e := n.run("", "", "relay", "--relay-hostname", "127.0.0.1", "--relay-allow", "not-a-node-id"); code != 1 || !strings.Contains(e, "relay.allow") {
+	if code, _, e := n.run("", "", "relay", "LENDISK_RELAY_HOSTNAME=127.0.0.1", "LENDISK_RELAY_ALLOW=not-a-node-id"); code != 1 || !strings.Contains(e, "relay.allow") {
 		t.Fatalf("a relay with a bad relay.allow: %d %s", code, e)
 	}
 }

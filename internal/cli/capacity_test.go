@@ -172,7 +172,7 @@ func TestALenderOnlyNodesStatusShowsLentSpaceAndUnusedQuota(t *testing.T) {
 	parallel(t, 0)
 	n := newNode(t)
 	p := newPhrase(t)
-	if code, _, e := n.run(p+"\n", "", "init", "--restore", "--role", "lender"); code != 0 {
+	if code, _, e := n.run(p+"\n", "", "init", "--restore", "LENDISK_ROLE=lender"); code != 0 {
 		t.Fatal(e)
 	}
 	ids := befriendDirect(t, n, 40<<20, 2)

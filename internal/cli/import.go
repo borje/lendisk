@@ -47,6 +47,7 @@ run the same command with --resume to put the rest.`,
 			return a.runBucketImport(cmd.Context(), args[0], args[1], prof, copies, cmd.Flags().Changed("copies"), resume)
 		},
 	}
+	a.flags.StorePathFlag(cmd.Flags())
 	cmd.Flags().StringVar(&prof, "profile", "", "the repository's tool: "+strings.Join(importProfiles, ", ")+" (required)")
 	cmd.Flags().IntVar(&copies, "copies", 0, "how many friends hold each object (default replication.copies, 2)")
 	cmd.Flags().BoolVar(&resume, "resume", false, "continue an import that stopped, into the bucket it created")

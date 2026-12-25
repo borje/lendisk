@@ -258,7 +258,7 @@ func TestLenderRoleRefusedWithBuckets(t *testing.T) {
 	n := newNode(t)
 	n.mustInit(t)
 	n.addBucket(t, "laptop", "restic")
-	code, _, e := n.run("", "", "serve", "--role", "lender")
+	code, _, e := n.run("", "", "serve", "LENDISK_ROLE=lender")
 	if code != 1 || !strings.Contains(e, "laptop") || !strings.Contains(e, "role = \"full\"") {
 		t.Errorf("serve as a lender with a bucket: %d %s", code, e)
 	}

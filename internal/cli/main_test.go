@@ -93,6 +93,10 @@ const (
 	// duration): how often re-placement runs when the pool has not
 	// changed (#38).
 	envReplaceEvery = "LENDISK_TEST_REPLACE_EVERY"
+	// envPartSize is the size in bytes of the parts large objects are sent
+	// in (REPL-6), which no setting changes; a reload of the config file
+	// puts the default back.
+	envPartSize = "LENDISK_TEST_PART_SIZE"
 )
 
 // offsetClock is real time plus the duration in the file at path, read
@@ -233,6 +237,11 @@ func tuneFromEnv(w *replica.Worker) {
 	}
 	if d, err := time.ParseDuration(os.Getenv(envReplaceEvery)); err == nil {
 		w.ReplaceEvery = d
+	}
+	if n, err := strconv.ParseInt(os.Getenv(envPartSize), 10, 64); err == nil {
+		s := w.Pace.Settings()
+		s.PartSize = n
+		w.Pace.Set(s)
 	}
 	if at, err := strconv.ParseInt(os.Getenv(envCrashAtByte), 10, 64); err == nil {
 		w.OnRead = func(_ string, _, read int64) {

@@ -46,7 +46,6 @@ max_total     = "600G"
 [replication]
 upload_limit = "5M"          # CGNAT upstream is thin; Anna is reached through a relay
 schedule     = "00:00-06:00"
-part_size    = "16M"
 
 [alerts]
 webhook = "https://ntfy.sh/bjorn-lendisk"

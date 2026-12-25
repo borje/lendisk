@@ -144,12 +144,13 @@ type app struct {
 	// lendStatfs reads the store's size for the default lending cap
 	// (maxTotal); nil means the store checker's Statfs. Tests set it.
 	lendStatfs func(dir string) (store.Space, error)
-	// env reads the environment, where overflow targets' credentials
-	// are (SEC-3); nil means os.LookupEnv. Tests set it.
+	// env reads the environment: settings (OPS-6) and overflow targets'
+	// credentials (SEC-3); nil means os.LookupEnv. Tests set it.
 	env overflow.Getenv
 }
 
-// getenv is the environment overflow credentials are read from.
+// getenv is the environment settings and overflow credentials are read
+// from.
 func (a *app) getenv() overflow.Getenv {
 	if a.env != nil {
 		return a.env
@@ -199,10 +200,18 @@ type codeError struct {
 
 func (e codeError) Unwrap() error { return e.error }
 
+// settingsHelp says where settings are, as few have a flag (OPS-6).
+const settingsHelp = `Settings are in the config file, one TOML file (--config). Each is also
+an environment variable, which beats the file: log.level is
+LENDISK_LOG_LEVEL. README.md lists them all.`
+
 func (a *app) rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "lendisk",
-		Short:         "Friends lend each other disk space for offsite backups",
+		Use:   "lendisk",
+		Short: "Friends lend each other disk space for offsite backups",
+		Long: `Friends lend each other disk space for offsite backups.
+
+` + settingsHelp,
 		Version:       version.Version,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -263,7 +272,7 @@ func usageArgs(c *cobra.Command) {
 
 // load resolves the configuration and a logger writing to w.
 func (a *app) load(w io.Writer) (*config.Loaded, *slog.Logger, error) {
-	cfg, err := a.flags.Load()
+	cfg, err := a.flags.Load(a.getenv())
 	if err != nil {
 		return nil, nil, err
 	}

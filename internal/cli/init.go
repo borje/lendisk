@@ -59,6 +59,7 @@ stay as they are.`,
 			return a.runInit(cmd.Context(), restore, lenderOnly, plan)
 		},
 	}
+	a.flags.StorePathFlag(cmd.Flags())
 	cmd.Flags().BoolVar(&restore, "restore", false, "recreate the identity from an existing recovery phrase read from stdin")
 	cmd.Flags().BoolVar(&lenderOnly, "lender-only", false, "make a node that only lends, with no buckets and nothing on loopback (PEER-9): writes role = \"lender\"")
 	cmd.Flags().StringVar(&plan.sizeFlag, "repository-size", "", "the expected size of the repository you back up, such as 100G (LEND-7); asked if not given")
@@ -219,7 +220,7 @@ func (a *app) runInit(ctx context.Context, restore, lenderOnly bool, plan initPl
 	}
 	a.chooseRegion(ctx, cfg, db, log)
 	if !cfg.FileExists {
-		if err := writeInitialConfig(cfg, lend, plan.copies); err != nil {
+		if err := a.writeInitialConfig(cfg, lend, plan.copies); err != nil {
 			return err
 		}
 	}
@@ -241,7 +242,7 @@ func (a *app) planLines(cfg *config.Loaded, plan initPlan, lend int64) {
 	disk := capacity.RoundUp(plan.size + lend)
 	fmt.Fprintf(a.out, "\nFor a repository of %s at %d copies, lend about %s in total: %d × %s, plus %d%% for what friends keep for the retention window.\n",
 		formatSize(size), plan.copies, formatSize(lend), plan.copies, formatSize(size), capacity.TombstoneMargin)
-	if cfg.FileExists {
+	if cfg.FileExists || cfg.Lending.MaxTotal != "" {
 		fmt.Fprintf(a.out, "Set it as lending.max_total = %q in %s.\n", formatSize(lend), cfg.Path)
 	} else {
 		fmt.Fprintf(a.out, "It is lending.max_total in %s.\n", cfg.Path)
@@ -326,28 +327,32 @@ func (a *app) readLine() (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
-// writeInitialConfig writes a minimal config file when none exists. It is
-// the user's file from then on; the daemon never writes it (OPS-6).
-func writeInitialConfig(cfg *config.Loaded, maxTotal int64, copies int) error {
-	body := fmt.Sprintf(`# lendisk configuration. Written once by `+"`lendisk init`"+`; edit freely.
-# Every setting also has a flag and a LENDISK_* environment variable.
-# Friendships, buckets and overflow targets are not here: they live in
-# %s.
-
-role = %q
-data_dir = %q
-
-[log]
-level = %q
-format = %q
-`, filepath.Join(cfg.DataDir, state.FileName), cfg.Role, cfg.DataDir, cfg.Log.Level, cfg.Log.Format)
-	if maxTotal > 0 {
-		// LEND-7: what init suggested from the expected repository size.
-		body += fmt.Sprintf("\n[lending]\n# c × S plus 20%% for what friends keep for the retention window (LEND-7).\nmax_total = %q\n", formatSize(maxTotal))
+// writeInitialConfig writes the config file when none exists, with the
+// settings the node was made with that are not at their default, so the
+// daemon needs neither their flags nor their variables; what may be a
+// secret is named instead. maxTotal and copies are init's plan (LEND-7),
+// zero for none; a cap the user set stands. The file is the user's from
+// then on; the daemon never writes it (OPS-6).
+func (a *app) writeInitialConfig(cfg *config.Loaded, maxTotal int64, copies int) error {
+	c := cfg.Config
+	notes := map[string]string{}
+	if maxTotal > 0 && c.Lending.MaxTotal == "" {
+		c.Lending.MaxTotal = formatSize(maxTotal)
+		notes["lending.max_total"] = "c × S plus 20% for what friends keep for the retention window (LEND-7)."
 	}
-	if copies > 0 && copies != cfg.Replication.Copies.Int() {
-		body += fmt.Sprintf("\n[replication]\ncopies = %d\n", copies)
+	if copies > 0 {
+		c.Replication.Copies = config.Number(strconv.Itoa(copies))
 	}
+	settings, unsaved, err := c.InitialFile(notes)
+	if err != nil {
+		return fmt.Errorf("writing initial config: %w", err)
+	}
+	body := fmt.Sprintf(`# lendisk configuration. Written once by lendisk; edit freely.
+# Every setting also has a LENDISK_* environment variable, which beats
+# this file. Friendships, buckets and overflow targets are not here: they
+# live in %s.
+
+`, filepath.Join(cfg.DataDir, state.FileName)) + settings
 	f, err := os.OpenFile(cfg.Path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("writing initial config: %w", err)
@@ -355,6 +360,9 @@ format = %q
 	if _, err := f.WriteString(body); err != nil {
 		f.Close()
 		return err
+	}
+	for _, v := range unsaved {
+		fmt.Fprintf(a.out, "%s is not saved in %s, as it may hold a secret: keep it set for `lendisk serve`, or add the setting to the file.\n", v, cfg.Path)
 	}
 	return f.Close()
 }

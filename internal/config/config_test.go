@@ -27,30 +27,113 @@ func writeFile(t *testing.T, body string) string {
 	return p
 }
 
+// load resolves a command line and environment; an argument
+// "LENDISK_X=value" is a variable, added to e.
 func load(t *testing.T, args []string, e map[string]string) (*Loaded, error) {
 	t.Helper()
 	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
 	f := RegisterFlags(fs)
-	if err := fs.Parse(args); err != nil {
+	f.StorePathFlag(fs)
+	vars, flags := map[string]string{}, []string{}
+	for k, v := range e {
+		vars[k] = v
+	}
+	for _, a := range args {
+		if k, v, ok := strings.Cut(a, "="); ok && strings.HasPrefix(k, "LENDISK_") {
+			vars[k] = v
+			continue
+		}
+		flags = append(flags, a)
+	}
+	if err := fs.Parse(flags); err != nil {
 		t.Fatal(err)
 	}
-	return f.load(env(e))
+	return f.Load(env(vars))
 }
 
-// TestEverySettingHasFlagAndEnv is OPS-6's rule, enforced on every field
-// any later change adds to Config.
-func TestEverySettingHasFlagAndEnv(t *testing.T) {
+// TestOnlyWhereANodeIsAndHowItLogsAreFlags is OPS-6's closed list of
+// flags.
+func TestOnlyWhereANodeIsAndHowItLogsAreFlags(t *testing.T) {
 	fs := pflag.NewFlagSet("t", pflag.ContinueOnError)
-	RegisterFlags(fs)
+	f := RegisterFlags(fs)
+	names := func() (out []string) {
+		fs.VisitAll(func(f *pflag.Flag) { out = append(out, f.Name) })
+		return out
+	}
+	if got, want := names(), []string{"config", "data-dir", "log-format", "log-level"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("every command's flags %v, want %v", got, want)
+	}
+	f.StorePathFlag(fs)
+	if got, want := names(), []string{"config", "data-dir", "log-format", "log-level", "store-path"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("a store command's flags %v, want %v", got, want)
+	}
+	l, err := load(t, []string{"--store-path", "/srv/flag", "LENDISK_STORE_PATH=/srv/env"}, nil)
+	if err != nil || l.StorePath() != "/srv/flag" {
+		t.Fatalf("--store-path over the variable: %v", err)
+	}
+}
+
+// A file naming a store other than plain files is refused, not warned
+// about: its backups would go elsewhere than the user said. Settings
+// that are gone are only reported.
+func TestAFileNamingAnotherStoreIsRefused(t *testing.T) {
+	_, err := load(t, []string{"--config", writeFile(t, "[store]\nbackend = \"s3\"\n")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "store.backend") {
+		t.Fatalf("backend s3: %v", err)
+	}
+	l, err := load(t, []string{"--config", writeFile(t, "[store]\nbackend = \"posix\"\nreconcile_every = \"6h\"\n"+
+		"[replication]\npart_size = \"32M\"\nreroute_after = \"2h\"\n")}, nil)
+	want := []string{"replication.part_size", "replication.reroute_after", "store.backend", "store.reconcile_every"}
+	if err != nil || !reflect.DeepEqual(l.Unknown, want) {
+		t.Fatalf("settings that are gone: %v, unknown %v", err, l.Unknown)
+	}
+}
+
+// OPS-6: the first config file holds each setting that is not at its
+// default, reads back as the same configuration, and leaves out what may
+// be a secret.
+func TestInitialFileReadsBackAsTheSameSettings(t *testing.T) {
+	peer := identity.NodeID{1}.String()
+	l, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "none.toml"), "--data-dir", "/srv/a \"b\"\\c", "--store-path", "/srv/store",
+		"LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:9100",
+		"LENDISK_ENDPOINT_LISTEN=address=192.168.1.10:9000,tls=off;interface=eth0,port=9000",
+		"LENDISK_RELAYS_LIST=host=relay.example,stun_port=-1", "LENDISK_RELAYS_ACCEPT_PEER_HINTS=true",
+		"LENDISK_RELAYS_TAILSCALE_BOOTSTRAP=false", "LENDISK_TUNNEL_PORT=41641",
+		"LENDISK_REPLICATION_COPIES=3", "LENDISK_REPLICATION_PEER_LIMIT=peer=" + peer + ",upload=1M",
+		"LENDISK_STORE_BITROT_READ_LIMIT=", "LENDISK_ALERTS_WEBHOOK=https://ntfy.example/s3cr3t"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, unsaved, err := l.InitialFile(map[string]string{"replication.copies": "why three"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(body, "s3cr3t") || !reflect.DeepEqual(unsaved, []string{"LENDISK_ALERTS_WEBHOOK"}) {
+		t.Fatalf("unsaved %v:\n%s", unsaved, body)
+	}
+	if !strings.Contains(body, "# why three\ncopies = 3\n") || strings.Contains(body, "max_total") || strings.Contains(body, "[verify]") {
+		t.Fatalf("file:\n%s", body)
+	}
+	back, err := load(t, []string{"--config", writeFile(t, body)}, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, body)
+	}
+	want := l.Config
+	want.Alerts.Webhook = ""
+	if !reflect.DeepEqual(back.Config, want) || len(back.Unknown) != 0 {
+		t.Fatalf("read back %+v\nwant %+v\n%s", back.Config, want, body)
+	}
+}
+
+// TestEverySettingHasAVariable is OPS-6's rule, enforced on every field
+// any later change adds to Config.
+func TestEverySettingHasAVariable(t *testing.T) {
 	ss := settings()
 	if len(ss) == 0 {
 		t.Fatal("no settings found")
 	}
 	seenEnv := map[string]string{}
 	for _, s := range ss {
-		if fs.Lookup(s.Flag()) == nil {
-			t.Errorf("%s has no flag", s.key)
-		}
 		if s.help == "" {
 			t.Errorf("%s has no help tag", s.key)
 		}
@@ -62,7 +145,7 @@ func TestEverySettingHasFlagAndEnv(t *testing.T) {
 		switch {
 		case f.Type.Kind() == reflect.String:
 		case f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Struct:
-			// An array of tables: one repeatable flag and one variable,
+			// An array of tables: one variable,
 			// entries in the compact form parseList reads.
 			if !s.list {
 				t.Errorf("%s is a list but not registered as one", s.key)
@@ -153,26 +236,25 @@ func TestUnknownKeysReported(t *testing.T) {
 	}
 }
 
-// EP-14 (#8): the store reconciler's interval and delete limit are
-// settings, a day and 10% by default.
+// EP-14 (#8): the store reconciler's delete limit is a setting, 10% by
+// default.
 func TestReconcileSettings(t *testing.T) {
 	none := filepath.Join(t.TempDir(), "none.toml")
 	l, err := load(t, []string{"--config", none}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.ReconcileEvery() != 24*time.Hour || l.Store.ReconcileDeleteLimit.Int() != 10 {
-		t.Fatalf("defaults %v %v", l.ReconcileEvery(), l.Store.ReconcileDeleteLimit)
+	if l.Store.ReconcileDeleteLimit.Int() != 10 {
+		t.Fatalf("default %v", l.Store.ReconcileDeleteLimit)
 	}
-	l, err = load(t, []string{"--config", writeFile(t, "[store]\nreconcile_every = \"6h\"\nreconcile_delete_limit = 25\n")}, nil)
+	l, err = load(t, []string{"--config", writeFile(t, "[store]\nreconcile_delete_limit = 25\n")}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.ReconcileEvery() != 6*time.Hour || l.Store.ReconcileDeleteLimit.Int() != 25 {
-		t.Fatalf("from the file %v %v", l.ReconcileEvery(), l.Store.ReconcileDeleteLimit)
+	if l.Store.ReconcileDeleteLimit.Int() != 25 {
+		t.Fatalf("from the file %v", l.Store.ReconcileDeleteLimit)
 	}
-	for _, bad := range [][]string{{"--store-reconcile-every", "0s"}, {"--store-reconcile-every", "daily"},
-		{"--store-reconcile-delete-limit", "0"}, {"--store-reconcile-delete-limit", "101"}, {"--store-reconcile-delete-limit", "5%"}} {
+	for _, bad := range [][]string{{"LENDISK_STORE_RECONCILE_DELETE_LIMIT=0"}, {"LENDISK_STORE_RECONCILE_DELETE_LIMIT=101"}, {"LENDISK_STORE_RECONCILE_DELETE_LIMIT=5%"}} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
@@ -180,7 +262,7 @@ func TestReconcileSettings(t *testing.T) {
 }
 
 // VER-1a (#105): the rolling full check's cycle is 30 days by default,
-// given in days or as a duration, by file, flag or environment, and
+// given in days or as a duration, by file or environment, and
 // from a day to a year.
 func TestFullCycleSetting(t *testing.T) {
 	none := filepath.Join(t.TempDir(), "none.toml")
@@ -195,16 +277,12 @@ func TestFullCycleSetting(t *testing.T) {
 	if err != nil || l.FullCycle() != 7*24*time.Hour {
 		t.Fatalf("from the file %v %v", l.FullCycle(), err)
 	}
-	l, err = load(t, []string{"--config", none, "--verify-full-cycle", "36h"}, nil)
-	if err != nil || l.FullCycle() != 36*time.Hour {
-		t.Fatalf("from the flag %v %v", l.FullCycle(), err)
-	}
 	l, err = load(t, []string{"--config", none}, map[string]string{"LENDISK_VERIFY_FULL_CYCLE": "365d"})
 	if err != nil || l.FullCycle() != 365*24*time.Hour {
 		t.Fatalf("from the environment %v %v", l.FullCycle(), err)
 	}
 	for _, bad := range []string{"0", "0d", "12h", "366d", "monthly", "-1d", ""} {
-		if _, err := load(t, []string{"--config", none, "--verify-full-cycle", bad}, nil); err == nil {
+		if _, err := load(t, []string{"--config", none, "LENDISK_VERIFY_FULL_CYCLE=" + bad}, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -229,16 +307,16 @@ func TestBitrotSettings(t *testing.T) {
 	if l.BitrotSample() != 2.5 || l.Pace().Scrub != 1<<20 {
 		t.Fatalf("from the file %v %d", l.BitrotSample(), l.Pace().Scrub)
 	}
-	l, err = load(t, []string{"--config", none, "--store-bitrot-read-limit", ""}, map[string]string{"LENDISK_STORE_BITROT_SAMPLE": "100"})
+	l, err = load(t, []string{"--config", none, "LENDISK_STORE_BITROT_READ_LIMIT="}, map[string]string{"LENDISK_STORE_BITROT_SAMPLE": "100"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if l.BitrotSample() != 100 || l.Pace().Scrub != 0 {
-		t.Fatalf("from the flag and environment %v %d", l.BitrotSample(), l.Pace().Scrub)
+		t.Fatalf("from the environment %v %d", l.BitrotSample(), l.Pace().Scrub)
 	}
-	for _, bad := range [][]string{{"--store-bitrot-sample", "0.05"}, {"--store-bitrot-sample", "0"},
-		{"--store-bitrot-sample", "101"}, {"--store-bitrot-sample", "1%"}, {"--store-bitrot-sample", "NaN"},
-		{"--store-bitrot-read-limit", "10K"}, {"--store-bitrot-read-limit", "fast"}} {
+	for _, bad := range [][]string{{"LENDISK_STORE_BITROT_SAMPLE=0.05"}, {"LENDISK_STORE_BITROT_SAMPLE=0"},
+		{"LENDISK_STORE_BITROT_SAMPLE=101"}, {"LENDISK_STORE_BITROT_SAMPLE=1%"}, {"LENDISK_STORE_BITROT_SAMPLE=NaN"},
+		{"LENDISK_STORE_BITROT_READ_LIMIT=10K"}, {"LENDISK_STORE_BITROT_READ_LIMIT=fast"}} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
@@ -258,7 +336,7 @@ func TestOverflowSampleSetting(t *testing.T) {
 		t.Fatalf("from the environment %v, %v", l.OverflowSample(), err)
 	}
 	for _, bad := range []string{"0", "-1", "101", "1%"} {
-		if _, err := load(t, []string{"--config", none, "--replication-overflow-sample", bad}, nil); err == nil {
+		if _, err := load(t, []string{"--config", none, "LENDISK_REPLICATION_OVERFLOW_SAMPLE=" + bad}, nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
@@ -274,17 +352,14 @@ func TestStoreAndEndpointSettings(t *testing.T) {
 	}
 	// EP-5: the loopback setting can never name a network address.
 	for _, bad := range []string{"0.0.0.0:9000", "192.168.1.10:9000", ":9000", "[::]:9000", "127.0.0.1"} {
-		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--endpoint-loopback", bad}, nil); err == nil {
+		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "LENDISK_ENDPOINT_LOOPBACK=" + bad}, nil); err == nil {
 			t.Errorf("accepted endpoint.loopback %q", bad)
 		}
 	}
 	for _, good := range []string{"127.0.0.1:0", "[::1]:9000", "localhost:9001"} {
-		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--endpoint-loopback", good}, nil); err != nil {
+		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "LENDISK_ENDPOINT_LOOPBACK=" + good}, nil); err != nil {
 			t.Errorf("refused endpoint.loopback %q: %v", good, err)
 		}
-	}
-	if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--store-backend", "s3"}, nil); err == nil {
-		t.Error("accepted store.backend s3 in v1")
 	}
 }
 
@@ -344,16 +419,6 @@ key = "/etc/ssl/nas.key"
 		t.Fatalf("env: %+v", l.Endpoint.Listen)
 	}
 
-	l, err = load(t, []string{"--config", p, "--endpoint-listen", "address=10.0.0.2:9000",
-		"--endpoint-listen", "interface=wlan0,port=9443,tls=generate"}, e)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want = []Listen{{Address: "10.0.0.2:9000", TLS: "generate"}, {Interface: "wlan0", Port: 9443, TLS: "generate"}}
-	if !reflect.DeepEqual(l.Endpoint.Listen, want) {
-		t.Fatalf("flag: %+v", l.Endpoint.Listen)
-	}
-
 	// An empty variable clears the file's list.
 	l, err = load(t, []string{"--config", p}, map[string]string{"LENDISK_ENDPOINT_LISTEN": ""})
 	if err != nil || len(l.Endpoint.Listen) != 0 {
@@ -385,17 +450,17 @@ func TestEndpointListenRefused(t *testing.T) {
 		"address",
 	}
 	for _, b := range bad {
-		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--endpoint-listen", b}, nil); err == nil {
+		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "LENDISK_ENDPOINT_LISTEN=" + b}, nil); err == nil {
 			t.Errorf("accepted %q", b)
 		}
 	}
-	_, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--role", "lender",
-		"--endpoint-listen", "address=192.168.1.10:9000"}, nil)
+	_, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "LENDISK_ROLE=lender",
+		"LENDISK_ENDPOINT_LISTEN=address=192.168.1.10:9000"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "lender") {
 		t.Errorf("lender-only profile accepted endpoint.listen: %v", err)
 	}
 	for _, good := range []string{"address=192.168.1.10:9000", "address=[fd00::1]:9000,tls=off", "interface=lo,port=9000"} {
-		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "--endpoint-listen", good}, nil); err != nil {
+		if _, err := load(t, []string{"--config", filepath.Join(t.TempDir(), "x.toml"), "LENDISK_ENDPOINT_LISTEN=" + good}, nil); err != nil {
 			t.Errorf("refused %q: %v", good, err)
 		}
 	}
@@ -403,7 +468,7 @@ func TestEndpointListenRefused(t *testing.T) {
 
 // PEER-9, OPS-4 (#41, #43): the lender-only profile has no metrics
 // listener, so metrics.listen is refused at load in the lender role,
-// from the file, a flag or the environment (Config.Validate); a full
+// from the file or the environment (Config.Validate); a full
 // node takes it. A key no version knows is only reported, in both roles.
 func TestLenderOnlyRefusesMetricsSettings(t *testing.T) {
 	none := filepath.Join(t.TempDir(), "none.toml")
@@ -412,7 +477,6 @@ func TestLenderOnlyRefusesMetricsSettings(t *testing.T) {
 		env  map[string]string
 	}{
 		{[]string{"--config", writeFile(t, "role = \"lender\"\n[metrics]\nlisten = \"127.0.0.1:9101\"\n")}, nil},
-		{[]string{"--config", none, "--role", "lender", "--metrics-listen", "127.0.0.1:9101"}, nil},
 		{[]string{"--config", none}, map[string]string{"LENDISK_ROLE": "lender", "LENDISK_METRICS_LISTEN": "127.0.0.1:9101"}},
 	} {
 		_, err := load(t, c.args, c.env)
@@ -446,13 +510,13 @@ func TestMetricsListenLoopbackOnly(t *testing.T) {
 	}
 	for _, bad := range []string{"192.168.1.10:9101", "0.0.0.0:9101", "[::]:9101", ":9101", "localhost:9101",
 		"example.com:9101", "127.0.0.1", "127.0.0.1:99999", "[fd00::1]:9101"} {
-		_, err := load(t, []string{"--config", none, "--metrics-listen", bad}, nil)
+		_, err := load(t, []string{"--config", none, "LENDISK_METRICS_LISTEN=" + bad}, nil)
 		if err == nil || !strings.Contains(err.Error(), "metrics.listen") || !strings.Contains(err.Error(), "loopback") {
 			t.Errorf("accepted %q: %v", bad, err)
 		}
 	}
 	for _, good := range []string{"127.0.0.1:9101", "127.0.0.2:9101", "[::1]:9101", "127.0.0.1:0"} {
-		if _, err := load(t, []string{"--config", none, "--metrics-listen", good}, nil); err != nil {
+		if _, err := load(t, []string{"--config", none, "LENDISK_METRICS_LISTEN=" + good}, nil); err != nil {
 			t.Errorf("refused %q: %v", good, err)
 		}
 	}
@@ -478,12 +542,12 @@ func TestAlertSettings(t *testing.T) {
 		t.Fatalf("alerts %+v", l.Alerts)
 	}
 	for _, bad := range []string{"0", "-1h", "a day"} {
-		if _, err := load(t, []string{"--config", none, "--alerts-unreachable-after", bad}, nil); err == nil {
+		if _, err := load(t, []string{"--config", none, "LENDISK_ALERTS_UNREACHABLE_AFTER=" + bad}, nil); err == nil {
 			t.Errorf("accepted unreachable_after %q", bad)
 		}
 	}
 	for _, bad := range []string{"hc-ping.com/s3cr3t", "ftp://host/s3cr3t", "https:///s3cr3t"} {
-		_, err := load(t, []string{"--config", none, "--alerts-webhook", bad}, nil)
+		_, err := load(t, []string{"--config", none, "LENDISK_ALERTS_WEBHOOK=" + bad}, nil)
 		if err == nil {
 			t.Errorf("accepted webhook %q", bad)
 		} else if strings.Contains(err.Error(), "s3cr3t") {
@@ -500,19 +564,19 @@ func TestReplicationSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Replication.Copies.Int() != 2 || l.RerouteAfter() != time.Hour || l.ReplaceAfter() != 7*24*time.Hour {
+	if l.Replication.Copies.Int() != 2 || l.ReplaceAfter() != 7*24*time.Hour {
 		t.Fatalf("defaults %+v", l.Replication)
 	}
-	p := writeFile(t, "[replication]\ncopies = 1\nreroute_after = \"30m\"\nreplace_after = \"72h\"\n")
+	p := writeFile(t, "[replication]\ncopies = 1\nreplace_after = \"72h\"\n")
 	l, err = load(t, []string{"--config", p}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.Replication.Copies.Int() != 1 || l.RerouteAfter() != 30*time.Minute || l.ReplaceAfter() != 72*time.Hour {
+	if l.Replication.Copies.Int() != 1 || l.ReplaceAfter() != 72*time.Hour {
 		t.Fatalf("from the file %+v", l.Replication)
 	}
-	for _, bad := range [][]string{{"--replication-copies", "0"}, {"--replication-copies", "two"},
-		{"--replication-reroute-after", "0"}, {"--replication-replace-after", "a week"}} {
+	for _, bad := range [][]string{{"LENDISK_REPLICATION_COPIES=0"}, {"LENDISK_REPLICATION_COPIES=two"},
+		{"LENDISK_REPLICATION_REPLACE_AFTER=a week"}} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("accepted %v", bad)
 		}
@@ -546,13 +610,13 @@ func TestLendingMaxTotal(t *testing.T) {
 		t.Fatalf("max_total from the environment: %d", n)
 	}
 	for _, bad := range []string{"lots", "-1G", "0"} {
-		if _, err := load(t, []string{"--config", none, "--lending-max-total", bad}, nil); err == nil {
+		if _, err := load(t, []string{"--config", none, "LENDISK_LENDING_MAX_TOTAL=" + bad}, nil); err == nil {
 			t.Errorf("accepted max_total %q", bad)
 		}
 	}
 }
 
-// REPL-6, REPL-7, LEND-5 (#23): the part size, the schedule, the global
+// REPL-6, REPL-7, LEND-5 (#23): the schedule, the global
 // and per-friend limits of this node's replication, and per-borrower
 // limits on what it lends, as pace.Settings. A rate is bytes a second.
 func TestPacingSettings(t *testing.T) {
@@ -562,15 +626,11 @@ func TestPacingSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if l.PartSize() != 16<<20 {
-		t.Fatalf("default part size %d", l.PartSize())
-	}
 	if s := l.Pace(); s.Up != 0 || s.Down != 0 || len(s.Peers) != 0 || len(s.Lend) != 0 || len(s.Schedule) != 0 {
 		t.Fatalf("default pacing %+v", s)
 	}
 	p := writeFile(t, `
 [replication]
-part_size = "32M"
 schedule = "01:00-07:00, 12:00-13:00"
 upload_limit = "20M"
 download_limit = "512K"
@@ -590,26 +650,25 @@ send = "2M"
 		t.Fatal(err)
 	}
 	s := l.Pace()
-	if l.PartSize() != 32<<20 || s.Up != 20<<20 || s.Down != 512<<10 || s.Schedule.String() != "01:00-07:00,12:00-13:00" ||
+	if s.Up != 20<<20 || s.Down != 512<<10 || s.Schedule.String() != "01:00-07:00,12:00-13:00" ||
 		s.Peers[b] != (pace.Rates{Up: 8 << 20}) || s.Lend[c] != (pace.Rates{Up: 2 << 20, Down: 1 << 20}) || len(l.Unknown) != 0 {
-		t.Fatalf("from the file: part %d, %+v, unknown %v", l.PartSize(), s, l.Unknown)
+		t.Fatalf("from the file: %+v, unknown %v", s, l.Unknown)
 	}
-	l, err = load(t, []string{"--config", p, "--replication-peer-limit", "peer=" + c + ",download=64K"},
+	l, err = load(t, []string{"--config", p, "LENDISK_REPLICATION_PEER_LIMIT=peer=" + c + ",download=64K"},
 		map[string]string{"LENDISK_REPLICATION_SCHEDULE": ""})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if s := l.Pace(); len(s.Schedule) != 0 || len(s.Peers) != 1 || s.Peers[c] != (pace.Rates{Down: 64 << 10}) {
-		t.Fatalf("from flags and the environment: %+v", s)
+		t.Fatalf("from the environment: %+v", s)
 	}
 	for _, bad := range [][]string{
-		{"--replication-part-size", "4M"}, {"--replication-part-size", "6G"}, {"--replication-part-size", "big"},
-		{"--replication-schedule", "01:00"}, {"--replication-schedule", "07:00-07:00"},
-		{"--replication-upload-limit", "8K"}, {"--replication-download-limit", "fast"},
-		{"--replication-peer-limit", "peer=bjorn,upload=8M"}, {"--replication-peer-limit", "upload=8M"},
-		{"--replication-peer-limit", "peer=" + b + ",upload=1K"},
-		{"--replication-peer-limit", "peer=" + b + ",upload=1M;peer=" + b + ",download=1M"},
-		{"--lending-borrower-limit", "peer=" + c + ",receive=10K"},
+		{"LENDISK_REPLICATION_SCHEDULE=01:00"}, {"LENDISK_REPLICATION_SCHEDULE=07:00-07:00"},
+		{"LENDISK_REPLICATION_UPLOAD_LIMIT=8K"}, {"LENDISK_REPLICATION_DOWNLOAD_LIMIT=fast"},
+		{"LENDISK_REPLICATION_PEER_LIMIT=peer=bjorn,upload=8M"}, {"LENDISK_REPLICATION_PEER_LIMIT=upload=8M"},
+		{"LENDISK_REPLICATION_PEER_LIMIT=peer=" + b + ",upload=1K"},
+		{"LENDISK_REPLICATION_PEER_LIMIT=peer=" + b + ",upload=1M;peer=" + b + ",download=1M"},
+		{"LENDISK_LENDING_BORROWER_LIMIT=peer=" + c + ",receive=10K"},
 	} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("accepted %v", bad)
@@ -665,17 +724,17 @@ stun_port = -1
 		t.Fatalf("the variable replaces the file's list: %+v, %v", l.Relays.List, err)
 	}
 	for _, bad := range [][]string{
-		{"--relays-map-url", "ftp://relays.example/map.json"},
-		{"--relays-map-url", "http://relays.example/map.json"},
-		{"--relays-list", "port=443"},
-		{"--relays-list", "host=relay.example,port=70000"},
-		{"--relays-list", "host=relay.example,stun_port=-2"},
-		{"--relays-list", "host=relay.example,cert=sha256:abcd"},
-		{"--relays-list", "host=https://relay.example"},
-		{"--relays-tailscale-bootstrap", "yes"},
-		{"--relays-accept-peer-hints", "1"},
-		{"--tunnel-port", "70000"},
-		{"--relay-stun-port", "-1"},
+		{"LENDISK_RELAYS_MAP_URL=ftp://relays.example/map.json"},
+		{"LENDISK_RELAYS_MAP_URL=http://relays.example/map.json"},
+		{"LENDISK_RELAYS_LIST=port=443"},
+		{"LENDISK_RELAYS_LIST=host=relay.example,port=70000"},
+		{"LENDISK_RELAYS_LIST=host=relay.example,stun_port=-2"},
+		{"LENDISK_RELAYS_LIST=host=relay.example,cert=sha256:abcd"},
+		{"LENDISK_RELAYS_LIST=host=https://relay.example"},
+		{"LENDISK_RELAYS_TAILSCALE_BOOTSTRAP=yes"},
+		{"LENDISK_RELAYS_ACCEPT_PEER_HINTS=1"},
+		{"LENDISK_TUNNEL_PORT=70000"},
+		{"LENDISK_RELAY_STUN_PORT=-1"},
 	} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("%v was accepted", bad)
@@ -727,10 +786,10 @@ rate_limit = "8M"
 	mistyped := []byte(want[0].String())
 	mistyped[5] ^= 1
 	for _, bad := range [][]string{
-		{"--relay-allow", string(mistyped)},
-		{"--relay-allow", "anna"},
-		{"--relay-rate-limit", "8K"},
-		{"--relay-rate-limit", "fast"},
+		{"LENDISK_RELAY_ALLOW=" + string(mistyped)},
+		{"LENDISK_RELAY_ALLOW=anna"},
+		{"LENDISK_RELAY_RATE_LIMIT=8K"},
+		{"LENDISK_RELAY_RATE_LIMIT=fast"},
 	} {
 		if _, err := load(t, append([]string{"--config", none}, bad...), nil); err == nil {
 			t.Errorf("%v was accepted", bad)
@@ -749,10 +808,10 @@ func TestTailscaleBootstrapIsAutoUnlessSet(t *testing.T) {
 		want bool
 	}{
 		{nil, true},
-		{[]string{"--relays-list", pin}, false},
-		{[]string{"--relays-map-url", "https://relays.example/map.json"}, false},
-		{[]string{"--relays-list", pin, "--relays-tailscale-bootstrap", "true"}, true},
-		{[]string{"--relays-tailscale-bootstrap", "false"}, false},
+		{[]string{"LENDISK_RELAYS_LIST=" + pin}, false},
+		{[]string{"LENDISK_RELAYS_MAP_URL=https://relays.example/map.json"}, false},
+		{[]string{"LENDISK_RELAYS_LIST=" + pin, "LENDISK_RELAYS_TAILSCALE_BOOTSTRAP=true"}, true},
+		{[]string{"LENDISK_RELAYS_TAILSCALE_BOOTSTRAP=false"}, false},
 	} {
 		l, err := load(t, append([]string{"--config", none}, tc.args...), nil)
 		if err != nil {

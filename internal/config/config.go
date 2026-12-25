@@ -1,20 +1,22 @@
 // Package config loads lendisk.toml (OPS-6). Every setting can also be given
-// as a command-line flag and as an environment variable; precedence is
-// flag, then environment, then file, then default. The daemon never writes
-// this file.
+// as an environment variable, and the few that say where a node is and how
+// it logs as a command-line flag; precedence is flag, then environment,
+// then file, then default. The daemon never writes this file; `lendisk
+// init` and `recover` create it with InitialFile when there is none.
 //
-// Names are derived from the TOML path: the key `log.level` is the flag
-// `--log-level` and the variable `LENDISK_LOG_LEVEL`. A setting is a leaf
-// field of Config with a `toml` tag and a `help` tag; RegisterFlags walks
-// the struct, so a new field gets its flag and variable without further
-// code.
+// Names are derived from the TOML path: the key `log.level` is the variable
+// `LENDISK_LOG_LEVEL` and the flag `--log-level`. A setting is a leaf field
+// of Config with a `toml` tag and a `help` tag, so a new field gets its
+// variable without further code. It gets no flag: RegisterFlags and
+// StorePathFlag name the settings that have one, and the list is closed
+// (OPS-6).
 //
-// An array of tables (`[[endpoint.listen]]`) is one setting: a repeatable
-// flag and one variable, each entry written compactly as comma-separated
-// key=value pairs using the table's keys, entries separated by ';'
+// An array of tables (`[[endpoint.listen]]`) is one setting and one
+// variable, each entry written compactly as comma-separated key=value pairs
+// using the table's keys, entries separated by ';'
 // (`address=192.168.1.10:9000,tls=off;interface=eth0,port=9000`). Values
-// cannot contain ',' or ';'. A flag or variable replaces the file's whole
-// list; an empty variable clears it.
+// cannot contain ',' or ';'. The variable replaces the file's whole list;
+// an empty one clears it.
 package config
 
 import (
@@ -24,7 +26,6 @@ import (
 	"io/fs"
 	"net"
 	"net/url"
-	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -99,10 +100,8 @@ type BorrowerLimit struct {
 // Store is the [store] section: one store for the node's own buckets and
 // what it lends (D15).
 type Store struct {
-	Backend        string `toml:"backend" default:"posix" help:"store backend; posix is the only one in v1"`
 	Path           string `toml:"path" help:"store directory (default <data_dir>/store)"`
 	FreeSpaceFloor string `toml:"free_space_floor" default:"5%" help:"refuse writes below this much free space: a percentage or a size such as 20G (LEND-2, EP-12)"`
-	ReconcileEvery string `toml:"reconcile_every" default:"24h" help:"how often the store is compared with the index, besides at start, so objects written or removed outside the S3 endpoint are replicated (EP-14), such as 24h or 6h"`
 	// ReconcileDeleteLimit is a percentage: a guard against an unmounted
 	// or emptied store deleting a backup at every friend.
 	ReconcileDeleteLimit Number `toml:"reconcile_delete_limit" default:"10" help:"objects found missing from the store that, with the reconciler's own deletes of the last 7 days (or since the last confirmation), are more than this percentage of a bucket's objects are not deleted until you confirm with lendisk bucket reconcile (EP-14); 1 to 100, where 100 never asks"`
@@ -315,7 +314,7 @@ func (s Switch) check() error {
 // Alerts is the [alerts] section (OPS-2, OPS-3).
 type Alerts struct {
 	Command          string `toml:"command" help:"absolute path of one executable program, run for each alert with a JSON object on stdin, without a shell or arguments (put arguments in a small script); its output is logged when it fails (OPS-3); empty for none"`
-	Webhook          string `toml:"webhook" help:"http or https URL each alert's JSON is POSTed to, redirects not followed (OPS-3); may hold a secret, never logged in full; empty for none"`
+	Webhook          string `toml:"webhook" secret:"true" help:"http or https URL each alert's JSON is POSTed to, redirects not followed (OPS-3); may hold a secret, never logged in full; empty for none"`
 	UnreachableAfter string `toml:"unreachable_after" default:"24h" help:"alert when a friend has not answered for this long and has been retried for at least an hour (OPS-2), such as 24h or 90m"`
 }
 
@@ -323,13 +322,11 @@ type Alerts struct {
 // §3.4, EP-6).
 type Replication struct {
 	Copies       Number `toml:"copies" default:"2" help:"how many friends hold each object of a bucket created without --copies (EP-6); 1 means one lost friend loses data, and bucket add and status say so"`
-	RerouteAfter string `toml:"reroute_after" default:"1h" help:"move the unsent copies at a friend that has failed this long to another friend with room (D6, REPL-1), such as 1h or 90m"`
 	ReplaceAfter string `toml:"replace_after" default:"168h" help:"a friend failing this long since its last answer is no longer room for copies (REPL-12, REPL-13), such as 168h"`
 	// OverflowSample is a decimal percentage (VER-2, #39).
 	OverflowSample string `toml:"overflow_sample" default:"0.1" help:"the share of the bytes at each overflow target downloaded each week, hashed and compared with the index (VER-2), within the download limits: a percentage above 0 and at most 100, such as 1"`
 	// The rest is pacing (REPL-6, REPL-7); it applies without a restart
 	// (the daemon re-reads the file, §3.4 REPL-7).
-	PartSize      string      `toml:"part_size" default:"16M" help:"objects larger than this are sent in parts of this size and resume at the next part after an interruption (REPL-6); 5M to 5G"`
 	Schedule      string      `toml:"schedule" help:"when replication sends, in local time: windows such as '01:00-07:00', comma-separated; one ending before it starts runs past midnight; empty means at any time (REPL-7). A closing window stops a transfer at the end of its part"`
 	UploadLimit   string      `toml:"upload_limit" help:"most bytes a second replication sends, all friends together (REPL-7), such as 2M; at least 16K, empty for no limit"`
 	DownloadLimit string      `toml:"download_limit" help:"most bytes a second this node fetches from friends (the read-through), all friends together (REPL-7); at least 16K, empty for no limit"`
@@ -362,12 +359,6 @@ func rate(s string) (int64, error) {
 		return 0, err
 	}
 	return int64(v), nil
-}
-
-// PartSize is replication.part_size in bytes, which Validate checked.
-func (c *Config) PartSize() int64 {
-	v, _ := ParseSize(c.Replication.PartSize)
-	return int64(v)
 }
 
 // Pace is the pacing settings (REPL-7, LEND-5), which Validate checked.
@@ -403,9 +394,6 @@ func (c *Config) Pace() pace.Settings {
 // checkPacing validates the pacing settings.
 func (c *Config) checkPacing() []error {
 	var errs []error
-	if v, err := ParseSize(c.Replication.PartSize); err != nil || v < 5<<20 || v > 5<<30 {
-		errs = append(errs, fmt.Errorf("replication.part_size = %q: want a size from 5M to 5G, such as 16M", c.Replication.PartSize))
-	}
 	if _, err := pace.ParseSchedule(c.Replication.Schedule); err != nil {
 		errs = append(errs, fmt.Errorf("replication.schedule: %w", err))
 	}
@@ -463,12 +451,6 @@ func (n *Number) UnmarshalText(b []byte) error { *n = Number(b); return nil }
 // Int is the number, which Validate checked.
 func (n Number) Int() int { i, _ := strconv.Atoi(string(n)); return i }
 
-// RerouteAfter is replication.reroute_after, which Validate checked.
-func (c *Config) RerouteAfter() time.Duration {
-	d, _ := time.ParseDuration(c.Replication.RerouteAfter)
-	return d
-}
-
 // ReplaceAfter is replication.replace_after, which Validate checked.
 func (c *Config) ReplaceAfter() time.Duration {
 	d, _ := time.ParseDuration(c.Replication.ReplaceAfter)
@@ -484,12 +466,6 @@ func (c *Config) MaxTotal() (n int64, ok bool) {
 	}
 	v, _ := ParseSize(c.Lending.MaxTotal)
 	return int64(v), true
-}
-
-// ReconcileEvery is store.reconcile_every, which Validate checked.
-func (c *Config) ReconcileEvery() time.Duration {
-	d, _ := time.ParseDuration(c.Store.ReconcileEvery)
-	return d
 }
 
 // MinBitrotSample is the least share of the stored bytes, in percent, the
@@ -567,17 +543,11 @@ func (c *Config) Validate() error {
 	} else if !filepath.IsAbs(c.DataDir) {
 		errs = append(errs, fmt.Errorf("data_dir = %q: must be an absolute path", c.DataDir))
 	}
-	if c.Store.Backend != "posix" {
-		errs = append(errs, fmt.Errorf("store.backend = %q: only \"posix\" is supported", c.Store.Backend))
-	}
 	if c.Store.Path != "" && !filepath.IsAbs(c.Store.Path) {
 		errs = append(errs, fmt.Errorf("store.path = %q: must be an absolute path", c.Store.Path))
 	}
 	if _, err := ParseFloor(c.Store.FreeSpaceFloor); err != nil {
 		errs = append(errs, fmt.Errorf("store.free_space_floor: %w", err))
-	}
-	if d, err := time.ParseDuration(c.Store.ReconcileEvery); err != nil || d < time.Minute {
-		errs = append(errs, fmt.Errorf("store.reconcile_every = %q: want a duration of a minute or more, such as 24h", c.Store.ReconcileEvery))
 	}
 	if n, err := strconv.Atoi(string(c.Store.ReconcileDeleteLimit)); err != nil || n < 1 || n > 100 {
 		errs = append(errs, fmt.Errorf("store.reconcile_delete_limit = %q: want a whole percentage from 1 to 100", c.Store.ReconcileDeleteLimit))
@@ -612,13 +582,8 @@ func (c *Config) Validate() error {
 	if n, err := strconv.Atoi(string(c.Replication.Copies)); err != nil || n < 1 {
 		errs = append(errs, fmt.Errorf("replication.copies = %q: want a whole number, at least 1", c.Replication.Copies))
 	}
-	for _, d := range []struct{ key, v string }{
-		{"replication.reroute_after", c.Replication.RerouteAfter},
-		{"replication.replace_after", c.Replication.ReplaceAfter},
-	} {
-		if v, err := time.ParseDuration(d.v); err != nil || v <= 0 {
-			errs = append(errs, fmt.Errorf("%s = %q: want a positive duration such as 1h or 168h", d.key, d.v))
-		}
+	if d, err := time.ParseDuration(c.Replication.ReplaceAfter); err != nil || d <= 0 {
+		errs = append(errs, fmt.Errorf("replication.replace_after = %q: want a positive duration such as 168h", c.Replication.ReplaceAfter))
 	}
 	errs = append(errs, c.checkPacing()...)
 	if _, err := ParseCycle(c.Verify.FullCycle); err != nil {
@@ -783,6 +748,8 @@ type setting struct {
 	def   string
 	field []int // reflect index path into Config
 	list  bool  // an array of tables, in the compact form
+	// secret is a value InitialFile does not write.
+	secret bool
 }
 
 func (s setting) Flag() string {
@@ -809,33 +776,52 @@ func settings() []setting {
 				continue
 			}
 			list := f.Type.Kind() == reflect.Slice && f.Type.Elem().Kind() == reflect.Struct
-			out = append(out, setting{key: key, help: f.Tag.Get("help"), def: f.Tag.Get("default"), field: path, list: list})
+			out = append(out, setting{key: key, help: f.Tag.Get("help"), def: f.Tag.Get("default"), field: path, list: list,
+				secret: f.Tag.Get("secret") == "true"})
 		}
 	}
 	walk(reflect.TypeOf(Config{}), "", nil)
 	return out
 }
 
-// Flags holds the registered flag set so Load can tell which were set.
+// Flags are the settings' command-line flags, on every flag set they were
+// registered on: Load takes those given on the command line that ran.
 type Flags struct {
-	fs     *pflag.FlagSet
-	config *string
-	vals   map[string]*string   // key -> flag value
-	lists  map[string]*[]string // key -> repeated flag values
+	config *pflag.Flag
+	vals   map[string][]*pflag.Flag // key -> its flag, per flag set
 }
 
-// RegisterFlags adds --config and one flag per setting to fs.
+// RegisterFlags adds to fs, the flags every command has, those saying
+// which node a command is about and how it logs: --config, --data-dir,
+// --log-level and --log-format.
 func RegisterFlags(fs *pflag.FlagSet) *Flags {
-	f := &Flags{fs: fs, vals: map[string]*string{}, lists: map[string]*[]string{}}
-	f.config = fs.String("config", "", "config file (env "+EnvConfig+", default "+DefaultPath+")")
-	for _, s := range settings() {
-		if s.list {
-			f.lists[s.key] = fs.StringArray(s.Flag(), nil, fmt.Sprintf("%s (env %s)", s.help, s.Env()))
-			continue
-		}
-		f.vals[s.key] = fs.String(s.Flag(), "", fmt.Sprintf("%s (env %s, default %q)", s.help, s.Env(), s.def))
+	f := &Flags{vals: map[string][]*pflag.Flag{}}
+	fs.String("config", "", "config file (env "+EnvConfig+", default "+DefaultPath+")")
+	f.config = fs.Lookup("config")
+	for _, key := range []string{"data_dir", "log.level", "log.format"} {
+		f.add(fs, key)
 	}
 	return f
+}
+
+// StorePathFlag adds --store-path to fs, the flags of a command that
+// opens the store.
+func (f *Flags) StorePathFlag(fs *pflag.FlagSet) { f.add(fs, "store.path") }
+
+func (f *Flags) add(fs *pflag.FlagSet, key string) {
+	for _, s := range settings() {
+		if s.key != key {
+			continue
+		}
+		def := ""
+		if s.def != "" {
+			def = fmt.Sprintf(", default %q", s.def)
+		}
+		fs.String(s.Flag(), "", fmt.Sprintf("%s (env %s%s)", s.help, s.Env(), def))
+		f.vals[key] = append(f.vals[key], fs.Lookup(s.Flag()))
+		return
+	}
+	panic("config: no setting " + key)
 }
 
 // parseList reads the compact form of an array of tables into a slice of
@@ -880,18 +866,15 @@ func parseList(t reflect.Type, s string) (reflect.Value, error) {
 }
 
 // Load resolves the configuration. A missing config file is not an error:
-// defaults, environment and flags still apply.
-func (f *Flags) Load() (*Loaded, error) {
-	return f.load(os.LookupEnv)
-}
-
-func (f *Flags) load(getenv func(string) (string, bool)) (*Loaded, error) {
+// defaults, environment and flags still apply. getenv reads the
+// environment, as os.LookupEnv does.
+func (f *Flags) Load(getenv func(string) (string, bool)) (*Loaded, error) {
 	l := &Loaded{Path: DefaultPath}
 	if v, ok := getenv(EnvConfig); ok && v != "" {
 		l.Path = v
 	}
-	if f.fs.Changed("config") {
-		l.Path = *f.config
+	if f.config.Changed {
+		l.Path = f.config.Value.String()
 	}
 	if abs, err := filepath.Abs(l.Path); err == nil {
 		l.Path = abs
@@ -916,6 +899,9 @@ func (f *Flags) load(getenv func(string) (string, bool)) (*Loaded, error) {
 			l.Unknown = append(l.Unknown, k.String())
 		}
 		sort.Strings(l.Unknown)
+		if err := refuseOtherStore(l.Path); err != nil {
+			return nil, err
+		}
 	case errors.Is(err, fs.ErrNotExist):
 	default:
 		return nil, fmt.Errorf("reading %s: %w", l.Path, err)
@@ -924,15 +910,10 @@ func (f *Flags) load(getenv func(string) (string, bool)) (*Loaded, error) {
 	for _, s := range ss {
 		if s.list {
 			fv := rv.FieldByIndex(s.field)
-			from := s.Env()
-			v, ok := getenv(from)
-			if f.fs.Changed(s.Flag()) {
-				from, v, ok = "--"+s.Flag(), strings.Join(*f.lists[s.key], ";"), true
-			}
-			if ok {
+			if v, ok := getenv(s.Env()); ok {
 				list, err := parseList(fv.Type(), v)
 				if err != nil {
-					return nil, fmt.Errorf("configuration: %s: %w", from, err)
+					return nil, fmt.Errorf("configuration: %s: %w", s.Env(), err)
 				}
 				fv.Set(list)
 			}
@@ -941,8 +922,10 @@ func (f *Flags) load(getenv func(string) (string, bool)) (*Loaded, error) {
 		if v, ok := getenv(s.Env()); ok {
 			rv.FieldByIndex(s.field).SetString(v)
 		}
-		if f.fs.Changed(s.Flag()) {
-			rv.FieldByIndex(s.field).SetString(*f.vals[s.key])
+		for _, fl := range f.vals[s.key] {
+			if fl.Changed {
+				rv.FieldByIndex(s.field).SetString(fl.Value.String())
+			}
 		}
 	}
 	for i := range l.Endpoint.Listen {
@@ -954,4 +937,112 @@ func (f *Flags) load(getenv func(string) (string, bool)) (*Loaded, error) {
 		return nil, fmt.Errorf("configuration: %w", err)
 	}
 	return l, nil
+}
+
+// refuseOtherStore refuses a file naming a store this version does not
+// have: store.backend is no setting while plain files are the only store
+// (EP-16 is post-v1), and an unknown key is only warned about, which here
+// would put backups somewhere other than the store the user named.
+func refuseOtherStore(path string) error {
+	var old struct {
+		Store struct {
+			Backend any `toml:"backend"`
+		} `toml:"store"`
+	}
+	if _, err := toml.DecodeFile(path, &old); err != nil {
+		return fmt.Errorf("reading %s: %w", path, err)
+	}
+	if b := old.Store.Backend; b != nil && b != "posix" {
+		return fmt.Errorf("configuration: store.backend = %q in %s: this version keeps its store as plain files only; remove the line and set store.path", fmt.Sprint(b), path)
+	}
+	return nil
+}
+
+// alwaysWritten are the settings InitialFile writes even at their
+// default, for the user to find.
+var alwaysWritten = map[string]bool{"role": true, "data_dir": true, "log.level": true, "log.format": true}
+
+// InitialFile is the TOML of a first config file: the settings that
+// differ from their default, so that what a flag or variable said when
+// the node was made still holds without it (OPS-6). notes are comment
+// lines by setting key. unsaved are the variables of the settings that
+// may hold a secret, left out for the user to place.
+func (c *Config) InitialFile(notes map[string]string) (body string, unsaved []string, err error) {
+	type section struct{ values, lists strings.Builder }
+	sections := map[string]*section{}
+	var order []string
+	rv := reflect.ValueOf(c).Elem()
+	for _, s := range settings() {
+		v := rv.FieldByIndex(s.field)
+		if s.list && v.Len() == 0 || !s.list && v.String() == s.def && !alwaysWritten[s.key] {
+			continue
+		}
+		if s.secret {
+			unsaved = append(unsaved, s.Env())
+			continue
+		}
+		table, name, ok := strings.Cut(s.key, ".")
+		if !ok {
+			table, name = "", s.key
+		}
+		sec := sections[table]
+		if sec == nil {
+			sec = &section{}
+			sections[table] = sec
+			order = append(order, table)
+		}
+		// A table's lists come after its values: a key below a
+		// [[table.list]] header would be the entry's.
+		w := &sec.values
+		if s.list {
+			w = &sec.lists
+		}
+		if n := notes[s.key]; n != "" {
+			fmt.Fprintf(w, "# %s\n", n)
+		}
+		if !s.list {
+			var val any = v.String()
+			switch v := v.Interface().(type) {
+			case Number:
+				val = v.Int()
+			case Switch:
+				val = v.On()
+			}
+			if err := writeKey(w, name, val); err != nil {
+				return "", nil, err
+			}
+			continue
+		}
+		for i := range v.Len() {
+			fmt.Fprintf(w, "\n[[%s]]\n", s.key)
+			for j := range v.Index(i).NumField() {
+				f := v.Index(i).Field(j)
+				if f.IsZero() {
+					continue
+				}
+				if err := writeKey(w, v.Index(i).Type().Field(j).Tag.Get("toml"), f.Interface()); err != nil {
+					return "", nil, err
+				}
+			}
+		}
+	}
+	var b strings.Builder
+	for _, table := range order {
+		sec := sections[table]
+		if table != "" && sec.values.Len() > 0 {
+			fmt.Fprintf(&b, "\n[%s]\n", table)
+		}
+		b.WriteString(sec.values.String() + sec.lists.String())
+	}
+	return b.String(), unsaved, nil
+}
+
+// writeKey writes one `name = value` line, quoted as TOML.
+func writeKey(w *strings.Builder, name string, value any) error {
+	line, err := toml.Marshal(map[string]any{name: value})
+	if err != nil {
+		return fmt.Errorf("writing %s: %w", name, err)
+	}
+	w.Write(line)
+	return nil
 }

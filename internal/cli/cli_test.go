@@ -69,8 +69,9 @@ type node struct {
 	// env, when set, is the environment every command reads overflow
 	// credentials from (app.env); unset variables are absent.
 	env map[string]string
-	// flags, when set, are added to every command run gives.
-	flags []string
+	// settings, when set, are variables every command run gives has
+	// (runWith).
+	settings []string
 	// betweenStatusReads, when set, is given to every command (app's
 	// field of that name).
 	betweenStatusReads func()
@@ -80,6 +81,27 @@ func newNode(t *testing.T) *node {
 	root := t.TempDir()
 	return &node{t: t, config: filepath.Join(root, "etc", "lendisk.toml"), data: filepath.Join(root, "var"),
 		regions: &transporttest.Source{D: transporttest.Start(t)}}
+}
+
+// runWith runs a command line whose "LENDISK_X=value" arguments are
+// variables, as before a command in a shell; they beat a.env.
+func (a *app) runWith(args []string) int {
+	vars, rest := map[string]string{}, []string{}
+	for _, arg := range args {
+		if name, value, ok := strings.Cut(arg, "="); ok && strings.HasPrefix(name, "LENDISK_") {
+			vars[name] = value
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	outer := a.getenv()
+	a.env = func(k string) (string, bool) {
+		if v, ok := vars[k]; ok {
+			return v, true
+		}
+		return outer(k)
+	}
+	return a.run(rest)
 }
 
 // run executes the CLI with stdin and returns exit code, stdout, stderr.
@@ -102,8 +124,9 @@ func (n *node) run(stdin string, phrase string, args ...string) (int, string, st
 
 		betweenStatusReads: n.betweenStatusReads,
 	}
-	args = append(append(args, n.flags...), "--config", n.config, "--data-dir", n.data, "--endpoint-loopback", "127.0.0.1:0")
-	code := a.run(args)
+	args = append(append([]string{"LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:0"}, args...), n.settings...)
+	args = append(args, "--config", n.config, "--data-dir", n.data)
+	code := a.runWith(args)
 	return code, out.String(), errOut.String()
 }
 
@@ -304,7 +327,7 @@ func TestServeLogsStructuredAndStops(t *testing.T) {
 	a := &app{in: bufio.NewReader(strings.NewReader("")), out: &out, errOut: &errOut, ctx: ctx, regions: n.regions}
 	done := make(chan int)
 	go func() {
-		done <- a.run([]string{"serve", "--config", n.config, "--data-dir", n.data, "--endpoint-loopback", "127.0.0.1:0", "--log-format", "json", "--log-level", "debug"})
+		done <- a.runWith([]string{"serve", "--config", n.config, "--data-dir", n.data, "LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:0", "--log-format", "json", "--log-level", "debug"})
 	}()
 	time.Sleep(200 * time.Millisecond)
 	cancel()
@@ -339,7 +362,7 @@ func TestServeBindFailureStopsGateway(t *testing.T) {
 	defer taken.Close()
 	var out, errOut bytes.Buffer
 	a := &app{in: bufio.NewReader(strings.NewReader("")), out: &out, errOut: &errOut, ctx: t.Context(), regions: n.regions}
-	code := a.run([]string{"serve", "--config", n.config, "--data-dir", n.data, "--endpoint-loopback", taken.Addr().String()})
+	code := a.runWith([]string{"serve", "--config", n.config, "--data-dir", n.data, "LENDISK_ENDPOINT_LOOPBACK=" + taken.Addr().String()})
 	if code != 1 || !strings.Contains(errOut.String(), "S3 endpoint") {
 		t.Fatalf("serve exit %d: %s", code, errOut.String())
 	}

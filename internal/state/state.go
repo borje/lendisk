@@ -62,10 +62,10 @@ type DB struct {
 	// Clock stamps the rows the queue writes (created_at, acked_at); nil
 	// means time.Now. Tests set it.
 	Clock func() time.Time
-	// RerouteAfter and ReplaceAfter are replication.reroute_after and
-	// replication.replace_after (D6, §3.4): how long a friend may fail
-	// before its unsent data goes elsewhere, and before it is no longer
-	// room at all. Zero means 1 hour and 7 days.
+	// RerouteAfter and ReplaceAfter (D6, §3.4) are how long a friend may
+	// fail before its unsent data goes elsewhere, and before it is no
+	// longer room at all. Zero means 1 hour and 7 days. Only ReplaceAfter
+	// is a setting (replication.replace_after); tests set the other.
 	RerouteAfter, ReplaceAfter time.Duration
 	// KeyChanged, if set, is called after FinishPut commits a write that
 	// the immutability policy holds back (EP-11, #22), on the writer's

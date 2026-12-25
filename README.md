@@ -148,21 +148,21 @@ a store.
 
 One TOML file, `/etc/lendisk/lendisk.toml` by default (`--config` or
 `LENDISK_CONFIG` to change it). Its directory is the config directory,
-which also holds the identity key. Every setting is also a flag and an
-environment variable, named after its key: `log.level` is
-`--log-level` and `LENDISK_LOG_LEVEL`. A flag beats the environment,
-which beats the file, which beats the default. `lendisk --help` lists
-them all. lendisk never writes this file; `init` creates a minimal one
-if none exists.
+which also holds the identity key. Every setting is also an environment
+variable named after its key: `log.level` is `LENDISK_LOG_LEVEL`, and it
+beats the file. Only the settings that say where a node is and how it
+logs are flags too, and a flag beats both: `--data-dir`, `--log-level`
+and `--log-format` on every command, `--store-path` on those that open
+the store. The daemon never writes this file; `init` and `recover` create
+it if none exists, with the settings you gave them that differ from the
+defaults (not `alerts.webhook`, which may be a secret).
 
 | Key | Default | |
 |---|---|---|
 | `role` | `full` | `full`, or `lender` for a node that only lends (no buckets, no LAN endpoint) |
 | `data_dir` | `/var/lib/lendisk` | see below |
-| `store.backend` | `posix` | the only store in v1: plain files |
 | `store.path` | `<data_dir>/store` | the store directory; its filesystem needs xattrs |
 | `store.free_space_floor` | `5%` | refuse writes below this much free space (`5%`, `20G`) |
-| `store.reconcile_every` | `24h` | how often, besides at start, the store is compared with what was captured, so objects written or removed outside the S3 endpoint are replicated |
 | `store.reconcile_delete_limit` | `10` | percent: objects missing from the store beyond this share of a bucket, counting the last 7 days of such deletes, are not deleted until `lendisk bucket reconcile <bucket> --allow-deletes N` (100 never asks) |
 | `store.bitrot_sample` | `0.1` | percent of the stored bytes, own and friends' alike, hashed each week and compared with what was recorded, to find bit-rot (0.1 to 100). A rotten own object is fetched again from a friend that holds it; a friend's is alerted |
 | `store.bitrot_read_limit` | `8M` | most bytes a second the bit-rot sample reads from the disk (at least `16K`, empty for no limit); applies without a restart |
@@ -177,9 +177,13 @@ if none exists.
 | `relay.hostname`, `relay.listen`, `relay.stun_port`, `relay.tls` | none, `:443`, `3478`, `self-signed` | for `lendisk relay`, a relay on your own VPS: `tls` is `self-signed` (pinned by the entry), `letsencrypt` or `files` (`relay.cert`, `relay.key`) |
 | `relay.allow`, `relay.rate_limit` | none, none | for `lendisk relay`: the node IDs it relays for (`lendisk relay keys` prints them; empty relays for anyone who finds it), and the most bytes a second one connected key may send |
 | `replication.copies` | `2` | how many friends hold each object of a bucket created without `--copies`; with 1, losing one friend loses data, and `bucket add` and `status` say so |
-| `replication.reroute_after` | `1h` | move unsent copies from a friend failing this long to another with room |
 | `replication.replace_after` | `168h` | a friend failing this long no longer counts as room for copies |
+| `replication.schedule` | any time | when replication sends, in local time: windows such as `01:00-07:00`, comma-separated; one ending before it starts runs past midnight; applies without a restart |
+| `replication.upload_limit`, `replication.download_limit` | none | most bytes a second sent to, and fetched from, all friends together (at least `16K`); apply without a restart |
+| `replication.peer_limit` | none | the same per friend, repeatable: `peer` (its node ID), `upload`, `download`; applies without a restart |
 | `replication.overflow_sample` | `0.1` | percent of the bytes at each overflow target downloaded each week and hashed against what was recorded (VER-2), within the download limits; a target is also checked daily by the provider's stored checksums |
+| `lending.max_total` | what the store's filesystem holds, less its free-space floor | the most this node lends all friends together, open invites included, such as `240G` |
+| `lending.borrower_limit` | none | rate limits on one friend as a borrower, repeatable: `peer` (its node ID), `receive` (its uploads), `send` (its reads), bytes a second; applies without a restart |
 | `verify.full_cycle` | `30d` | every object a friend holds is challenged whole once in this many days (or hours, `36h`), a slice a day besides the daily random challenge, so a small silent loss is found within it (`1d` to `365d`). Overflow targets opt in per target: `lendisk overflow set <name> --full-cycle <days>` |
 | `alerts.command` | none | absolute path of a program run for each alert, the alert as JSON on stdin |
 | `alerts.webhook` | none | http(s) URL each alert's JSON is POSTed to |

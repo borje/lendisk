@@ -40,10 +40,13 @@ import (
 const lendingOnlyLog = "lending only: nothing listens on loopback (PEER-9)"
 
 func (a *app) serveCmd() *cobra.Command {
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "serve",
 		Short: "Run the lendisk daemon",
-		Args:  cobra.NoArgs,
+		Long: `serve runs the lendisk daemon in the foreground, logging to stdout.
+
+` + settingsHelp,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			// SIGHUP asks for a reload (§3.4 REPL-7). Its default action
 			// ends the process, so the handler is in place before
@@ -94,7 +97,7 @@ func (a *app) serveCmd() *cobra.Command {
 				a.afterOpen()
 			}
 			db.Clock = a.clock
-			db.RerouteAfter, db.ReplaceAfter = cfg.RerouteAfter(), cfg.ReplaceAfter()
+			db.ReplaceAfter = cfg.ReplaceAfter()
 			if prev, ok, err := db.GetNode(ctx, "id"); err != nil {
 				return err
 			} else if ok && prev != nodeID {
@@ -173,7 +176,7 @@ func (a *app) serveCmd() *cobra.Command {
 			// Pacing (REPL-6, REPL-7, LEND-5): one pacer for every transfer
 			// over the tunnel, changed without a restart by the reloader.
 			pacer := pace.New(a.clock)
-			pacer.Set(paceSettings(&cfg.Config))
+			pacer.Set(cfg.Pace())
 			// The read-through (EP-10, ID-6) fetches what the store lacks
 			// from the friends holding it, over the tunnel.
 			fetch := &replica.Fetcher{DB: db, Self: id, Dial: tun.Dial, Pace: pacer}
@@ -197,14 +200,14 @@ func (a *app) serveCmd() *cobra.Command {
 					"seq", c.Seq, "acknowledged_sha256", c.Acknowledged, "sha256", c.SHA256)
 				alerts.Check()
 			}
-			// The store reconciler (EP-14): at start, every
-			// store.reconcile_every, and for deletes the user allowed.
+			// The store reconciler (EP-14): at start, once
+			// a day, and for deletes the user allowed.
 			// The lender-only profile has no buckets of its own to
 			// reconcile (PEER-9); the borrowers' usage counters are the
 			// gateway's own loop and run in both.
 			var rec *gateway.ReconcileSettings
 			if cfg.Role == "full" {
-				rec = &gateway.ReconcileSettings{Every: cfg.ReconcileEvery(), DeleteLimit: cfg.Store.ReconcileDeleteLimit.Int(), Pace: pacer.Scrub,
+				rec = &gateway.ReconcileSettings{DeleteLimit: cfg.Store.ReconcileDeleteLimit.Int(), Pace: pacer.Scrub,
 					Alerted: alerts.Check}
 				if a.tuneReconcile != nil {
 					a.tuneReconcile(rec)
@@ -449,7 +452,7 @@ func (a *app) serveCmd() *cobra.Command {
 			}
 			// Pacing changes apply without a restart: the file is looked
 			// at every 10 s, and at once on SIGHUP (§3.4 REPL-7).
-			rl := &reloader{Load: a.flags.Load, Path: cfg.Path, Pace: pacer, Log: log, Every: a.reloadEvery, started: cfg.Config}
+			rl := &reloader{Load: func() (*config.Loaded, error) { return a.flags.Load(a.getenv()) }, Path: cfg.Path, Pace: pacer, Log: log, Every: a.reloadEvery, started: cfg.Config}
 			if hup != nil {
 				rl.Hup = hup
 			}
@@ -468,6 +471,8 @@ func (a *app) serveCmd() *cobra.Command {
 			return first
 		},
 	}
+	a.flags.StorePathFlag(cmd.Flags())
+	return cmd
 }
 
 // listenLoopback listens on addr and refuses an address that is not

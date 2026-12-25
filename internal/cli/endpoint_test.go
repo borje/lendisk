@@ -39,7 +39,7 @@ func (n *node) serve(t *testing.T) *daemon {
 		tuneReconcile: n.tuneReconcile}
 	done := make(chan int, 1)
 	go func() {
-		done <- a.run([]string{"serve", "--config", n.config, "--data-dir", n.data, "--endpoint-loopback", "127.0.0.1:0"})
+		done <- a.runWith([]string{"serve", "--config", n.config, "--data-dir", n.data, "LENDISK_ENDPOINT_LOOPBACK=127.0.0.1:0"})
 	}()
 	select {
 	case addr := <-addrc:

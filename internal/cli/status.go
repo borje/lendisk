@@ -895,7 +895,7 @@ friend, or with no room in the pool), which status shows.`,
 					return err
 				}
 				defer db.Close()
-				db.Clock, db.RerouteAfter, db.ReplaceAfter = a.clock, cfg.RerouteAfter(), cfg.ReplaceAfter()
+				db.Clock, db.ReplaceAfter = a.clock, cfg.ReplaceAfter()
 				return a.waitOffsite(cmd.Context(), cfg, db, wait, timeout, quiet)
 			}
 			if quiet {
@@ -926,7 +926,7 @@ friend, or with no room in the pool), which status shows.`,
 			}
 			defer db.Close()
 			// As the daemon judges reachability: which friends are gone (D6).
-			db.Clock, db.RerouteAfter, db.ReplaceAfter = a.clock, cfg.RerouteAfter(), cfg.ReplaceAfter()
+			db.Clock, db.ReplaceAfter = a.clock, cfg.ReplaceAfter()
 			// The whole report reads one snapshot, so a write the daemon
 			// commits meanwhile cannot tear it: a place and the capacity
 			// read before and after a pass (#110). The daemon writes on.

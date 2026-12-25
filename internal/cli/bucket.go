@@ -56,6 +56,7 @@ func (a *app) bucketCmd() *cobra.Command {
 			return a.runBucketAdd(cmd.Context(), args[0], profile, copies, cmd.Flags().Changed("copies"), noEncryption)
 		},
 	}
+	a.flags.StorePathFlag(add.Flags())
 	add.Flags().StringVar(&profile, "profile", "", "backup tool: "+strings.Join(profiles, ", ")+" (required)")
 	add.Flags().IntVar(&copies, "copies", 0, "how many friends hold each object (default replication.copies, 2)")
 	add.Flags().BoolVar(&noEncryption, "i-understand-no-encryption", false,
@@ -198,7 +199,7 @@ func (a *app) runBucketSet(ctx context.Context, name string, copies int) error {
 	if copies == 1 {
 		fmt.Fprintln(a.out, singleCopyWarning)
 	}
-	db.Clock, db.RerouteAfter, db.ReplaceAfter = a.clock, cfg.RerouteAfter(), cfg.ReplaceAfter()
+	db.Clock, db.ReplaceAfter = a.clock, cfg.ReplaceAfter()
 	if places, err := db.PoolSize(ctx); err != nil {
 		return err
 	} else if places < copies {
@@ -341,7 +342,7 @@ func (a *app) copiesNotes(ctx context.Context, cfg *config.Loaded, db *state.DB,
 	if copies == 1 {
 		fmt.Fprintln(a.out, singleCopyWarning)
 	}
-	db.Clock, db.RerouteAfter, db.ReplaceAfter = a.clock, cfg.RerouteAfter(), cfg.ReplaceAfter()
+	db.Clock, db.ReplaceAfter = a.clock, cfg.ReplaceAfter()
 	if places, err := db.PoolSize(ctx); err != nil {
 		return err
 	} else if places < copies {

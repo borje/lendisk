@@ -72,7 +72,7 @@ func TestALargeObjectResumesAtTheNextPartAfterSIGKILL(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")
 	}
-	an, bn, a, _, c := twoProcs(t, "LENDISK_REPLICATION_PART_SIZE=5M")
+	an, bn, a, _, c := twoProcs(t, fmt.Sprintf("%s=%d", envPartSize, 5<<20))
 	bKey := bn.identity().NodeID().String()
 	a.p.kill()
 	a.start(fmt.Sprintf("%s=%d", envCrashAtByte, 18<<20)) // inside part 4
@@ -121,7 +121,7 @@ func TestPartsKeepTheLendersQuotaAndImmutability(t *testing.T) {
 	if testing.Short() {
 		t.Skip("long")
 	}
-	an, bn, a, _, c := twoProcs(t, "LENDISK_REPLICATION_PART_SIZE=5M", "LENDISK_REPLICATION_UPLOAD_LIMIT=1M")
+	an, bn, a, _, c := twoProcs(t, fmt.Sprintf("%s=%d", envPartSize, 5<<20), "LENDISK_REPLICATION_UPLOAD_LIMIT=1M")
 	aID := an.identity()
 	aKey, bKey := aID.NodeID().String(), bn.identity().NodeID().String()
 	v1, v2, v3 := randomBytes(6<<20), randomBytes(6<<20), randomBytes(7<<20)

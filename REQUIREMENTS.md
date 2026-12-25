@@ -1,6 +1,6 @@
 # lendisk — requirements
 
-Status: draft v0.11.8, 2026-11-10. Split out of SPEC v0.6 as v0.7; v0.8
+Status: draft v0.11.9, 2026-12-25. Split out of SPEC v0.6 as v0.7; v0.8
 admits a storage engine with its own on-disk format (P-5); v0.8.1 makes
 peer admission fail closed (SEC-10 to SEC-15); v0.9 admits an
 S3-compatible service the user names as the store, holding the node's
@@ -518,7 +518,7 @@ double the surface for no change in the core problem.
   server.
 - **EP-17** The user may configure the endpoint to listen on one or more
   network addresses in addition to loopback (`endpoint.listen`, with
-  flag and env var equivalents, OPS-6), so that backup tools on other
+  an env var equivalent, OPS-6), so that backup tools on other
   machines on the local network use the node. Each must be a specific
   address or interface; a wildcard address is refused. On a
   non-loopback address:
@@ -886,8 +886,13 @@ double the surface for no change in the core problem.
 - **OPS-4** The daemon should expose Prometheus-format metrics on loopback.
 - **OPS-5** Logs go to stdout/journald in structured form, with a
   configurable level.
-- **OPS-6** Configuration shall be one file; every setting shall have a
-  CLI flag and env var equivalent. The file holds what the user sets;
+- **OPS-6** Configuration shall be one file; every setting shall have an
+  env var equivalent. Only what says where a node is and how it logs
+  shall also be a CLI flag: the config file, the data directory and the
+  log's level and format on every command, and the store's path on those
+  that open the store. A command that makes a node shall save the
+  settings it was given in the file it creates, except those that may be
+  secrets, which it names. The file holds what the user sets;
   what the daemon creates or learns (friendships, buckets, overflow
   targets, placement) is state, kept apart from it and never written
   into it. The data directory layout shall be documented.
@@ -1289,6 +1294,7 @@ current design (component behaviour, API assumptions) are in DESIGN.md
 
 ## 8. Changes
 
+- **v0.11.9 (2026-12-25)** OPS-6: settings are no longer all CLI flags, only those saying where a node is and how it logs; and the command that makes a node saves the settings it was given. EP-17 reworded to match (#121). Decided by the user.
 - **v0.11.8 (2026-11-10)** VER-1a: every object at a friend is challenged whole at least once a cycle (30 days by default), so a small silent loss that VER-1's daily sample of eight objects would miss for months is found within the cycle; opt-in per overflow target (#105). Decided by the user.
 - **v0.11.5 (2026-11-09)** REPL-12: for a bucket with `copies` ≥ 2, while friends cannot hold `copies` of the repository, each data object goes to `copies − 1` friends and one overflow target, so scenario 12's equal friends do not fill with second copies (#38, DESIGN Q-AD). Decided by the user.
 - **v0.11.4 (2026-11-08)** Kopia format version 1 (repositories made by

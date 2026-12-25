@@ -170,7 +170,7 @@ exposes.
   Post-v1, a user who already runs an S3 store names it as the `s3`
   backend (D15, EP-16).
 - Configuration is one TOML file (`BurntSushi/toml`); the CLI is
-  `cobra`. Every setting has a flag and an env var (OPS-6). One
+  `cobra`. Every setting has an env var, a few a flag (OPS-6). One
   `[store]` section serves both roles (§3.8). The file holds what the
   user sets; friendships, buckets and overflow targets are rows in
   `lendisk.db`, never written into the file.
@@ -406,7 +406,7 @@ answer) and a last-reachable time.
      bucket's metadata not yet sent there.
   2. Take the candidate with the largest *free fraction*
      (free ÷ capacity), friends reachable within the last hour
-     (`replication.reroute_after`) before the others, then the next,
+     (`reroute_after`, below) before the others, then the next,
      until `copies` are chosen. An unreachable friend with room is
      still chosen when the reachable ones are not enough, and its copy
      waits for it (§3.4), unless it has been unreachable longer than
@@ -1996,11 +1996,11 @@ upstream bucket is Q-V.
   `[[endpoint.listen]]` entry (`address = "192.168.1.10:9000"`
   or `interface = "eth0"` with a port; `tls = "generate"`, the
   default, `"files"` with `cert` and `key` paths, or `"off"`). The
-  flag and variable (OPS-6) are the repeatable `--endpoint-listen` and
+  variable (OPS-6) is
   `LENDISK_ENDPOINT_LISTEN`, an entry written as comma-separated
   `key=value` pairs with the table's keys and entries separated by
   `;` (`address=192.168.1.10:9000,tls=off;interface=eth0,port=9000`);
-  either replaces the file's whole list. An `address` is an IP
+  it replaces the file's whole list. An `address` is an IP
   literal with its port (a host name is refused: use `interface`);
   `0.0.0.0`, `::`, an empty host, port 0, and `port` beside `address`
   are refused at config load. An interface name is resolved to its
@@ -2623,7 +2623,7 @@ upstream bucket is Q-V.
   the gateway once it serves, in the full role only (a lender-only node
   has no buckets, PEER-9; its store marker is written by the first pass
   after a switch to full): a pass at start, one every
-  `store.reconcile_every` (default 24h), and between them, every minute
+  24 hours (`ReconcileSettings.Every`), and between them, every minute
   (`ReconcileSettings.Poll`), a pass of each bucket the user allowed
   deletes for (below). Passes run one at a time, over the node's own
   buckets (rows in `buckets`) only: `lent-*` buckets, and store
@@ -2872,7 +2872,8 @@ upstream bucket is Q-V.
   *Reachability* is the place's condition, which replication and the
   reachability probe (below, #65) keep: a friend is unreachable once
   it is `retrying` or `removed` and has not answered `ok` for
-  `replication.reroute_after` (1 hour; a shorter failure is a blip),
+  `reroute_after` (1 hour, fixed: `state.DB.RerouteAfter`'s default; a
+  shorter failure is a blip),
   and gone once, in addition, `replication.replace_after` (7 days) has
   passed since its last answer (`last_ok`, or the failure's start if
   it never answered). Both count from the last answer, a probe's
@@ -3229,7 +3230,7 @@ upstream bucket is Q-V.
   waits behind a held metadata row, a lagging data copy holds back
   every place's metadata, so data rows are re-routed early: a `queued`
   data row at a friend unreachable for longer than
-  `replication.reroute_after` (1 hour), or whose last answer was `507`,
+  `reroute_after` (1 hour), or whose last answer was `507`,
   is given to another *reachable friend* with room by D6's choice
   (`state.DB.Reroute`, which the worker runs every minute,
   `Worker.RerouteEvery`), never to one that has or had a row of the
@@ -3279,7 +3280,7 @@ upstream bucket is Q-V.
   review):* the row is dropped instead of waiting (state `dropped`:
   out of the FIFO, not counted in `place_use`) when its friend is gone
   past `replace_after`, or answers `507` with no `ok` for
-  `replication.reroute_after` (`failing_since`, #65) and the row holds a metadata barrier
+  `reroute_after` (`failing_since`, #65) and the row holds a metadata barrier
   (`Held`'s rule): a full friend would refuse it, and while queued it
   would hold every place's metadata and the full friend's later
   deletes for as long as the friend stays full. A shorter `507` is
@@ -3363,7 +3364,7 @@ upstream bucket is Q-V.
     row with the lowest sequence is always free to go.
     *Decision (#21 review): a friend that is away does not hold
     deletes.* Metadata queued at a friend unreachable for
-    `replication.reroute_after`, or full (`507`) for that long, is not
+    `reroute_after`, or full (`507`) for that long, is not
     waited for (both counted from `failing_since`, so a friend
     alternating between the two is away too, #65), as `Reroute` does
     not wait for it either: otherwise one
@@ -4206,8 +4207,8 @@ upstream bucket is Q-V.
   queued row) and the rows it refused; per bucket (`buckets[].refused`)
   the objects refused for a local error; refusals a later write healed
   are not counted (*Healing*, above).
-- **REPL-6 (#23)** An object larger than `replication.part_size` (16
-  MiB; 5 MiB to 5 GiB) goes in parts (`Worker.putParts`). Each upload
+- **REPL-6 (#23)** An object larger than 16 MiB
+  (`pace.DefaultPartSize`, fixed) goes in parts (`Worker.putParts`). Each upload
   belongs to a placement row, since every place has its own: table
   `transfer` (migration 31) keeps, per place and queue row, the upload
   ID, the part size it was begun with and the mark it carries (#74),
@@ -4308,7 +4309,7 @@ upstream bucket is Q-V.
   reloads on a change, and reloads at once on SIGHUP (the systemd
   example's `ExecReload`); the flags and environment it started with
   still apply on top (`cli.reloader`). The pacing settings
-  (`part_size`, `schedule`, the limits, LEND-5's) apply from each
+  (`schedule`, the limits, LEND-5's) apply from each
   transfer's next read (`Pacer.Set`, `SetLimitAt`, Q-Y.4); a file that
   no longer loads keeps the settings in force, with an error logged
   (`TestABadConfigFileOnReloadKeepsTheRatesInForce`); a change to any
@@ -7581,10 +7582,11 @@ the handler's own reads and is never cancelled; nothing below
   `lendisk.db`: friendships with both numbers, buckets, overflow
   targets, placement, probe results. The daemon never writes the
   configuration file. Store settings are one `[store]` section
-  (`backend = "posix"` with a `path`; post-v1 `backend = "s3"` with an
-  endpoint and a credential from the environment, SEC-3), used for
+  (`path`; post-v1 `backend = "s3"` with an endpoint and a credential
+  from the environment, SEC-3; until then a file naming a backend other
+  than `posix` is refused, `config.refuseOtherStore`), used for
   both roles; replication settings, including the limits, the
-  timetable, `reroute_after` and `replace_after`, are `[replication]`;
+  timetable and `replace_after`, are `[replication]`;
   the cap is `[lending]` (`max_total`); network addresses for the
   endpoint are `[[endpoint.listen]]` entries (EP-17), none by default;
   relays are `[relays]` (`map_url`, `[[relays.list]]`,
@@ -7594,6 +7596,21 @@ the handler's own reads and is never cancelled; nothing below
   `unreachable_after`) and metrics `[metrics]` (`listen`, OPS-4). There are no
   `[[peer]]` or `[[overflow]]` entries: `peer add`, `peer quota` and
   `overflow add` write `lendisk.db`.
+  *Decision (#121, 2026-12-25): few flags.* Every setting used to be a
+  flag of every command, 44 in each `--help`, most of them without
+  effect there or at odds with what the running daemon was told. Now
+  `config.RegisterFlags` gives every command `--config`, `--data-dir`,
+  `--log-level` and `--log-format`, and `Flags.StorePathFlag` gives
+  `--store-path` to `serve`, `init`, `recover`, `export`, `bucket add`
+  and `bucket import`; the rest is the file or the variable, for all commands
+  alike (`TestSettingsAreFlagsOnlyWhereTheyApply`). Four settings nobody
+  had a reason to change are constants: the store backend, the
+  reconciler's interval, the part size and `reroute_after`.
+  `init` and `recover` create a missing file with every setting that is
+  not at its default (`Config.InitialFile`), so a store path or relay
+  given once still holds for `serve`; a setting tagged `secret`
+  (`alerts.webhook`) is named, not written
+  (`TestInitSavesTheSettingsItWasGiven`).
 - **OPS-7** Idle RSS is lendisk alone (versitygw, tailcat and the
   replica client included); active RSS adds one part buffer (16 MiB by
   default) per transfer in flight. Q-M measures both.

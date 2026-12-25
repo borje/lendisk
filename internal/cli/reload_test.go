@@ -34,15 +34,16 @@ func TestABadConfigFileOnReloadKeepsTheRatesInForce(t *testing.T) {
 	if err := fs.Parse([]string{"--config", path}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := flags.Load()
+	loadCfg := func() (*config.Loaded, error) { return flags.Load(os.LookupEnv) }
+	cfg, err := loadCfg()
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := pace.New(nil)
-	p.Set(paceSettings(&cfg.Config))
+	p.Set(cfg.Pace())
 	var logged lockedBuf
 	hup := make(chan os.Signal, 1)
-	rl := &reloader{Load: flags.Load, Path: path, Pace: p, Log: slog.New(slog.NewTextHandler(&logged, nil)),
+	rl := &reloader{Load: loadCfg, Path: path, Pace: p, Log: slog.New(slog.NewTextHandler(&logged, nil)),
 		Every: time.Hour, Hup: hup, started: cfg.Config}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
