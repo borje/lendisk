@@ -1,0 +1,6 @@
+{{define "main"}}{{with .Overflow}}
+<h1>{{.Text}}</h1>
+<p>An overflow target: a bucket you rent for copies no friend has room for.</p>
+{{template "notes" .Notes}}
+{{template "facts" .Facts}}
+{{end}}{{end}}

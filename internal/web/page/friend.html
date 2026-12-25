@@ -1,0 +1,6 @@
+{{define "main"}}{{with .Friend}}
+<h1>Friend {{.Text}}</h1>
+<p>{{template "mark" .State}}{{with .Path}}, {{.}}{{end}}</p>
+{{template "notes" .Notes}}
+{{template "facts" .Facts}}
+{{end}}{{end}}

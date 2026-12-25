@@ -1,0 +1,24 @@
+{{define "main"}}
+<h1>{{.Headline}}</h1>
+<p>{{.Summary}}</p>
+{{template "notes" .NewCommands}}
+{{template "notes" .Alerts}}
+{{with .Events}}<h2>Also going on</h2>{{template "notes" .}}{{end}}
+{{if .Buckets}}
+<h2>Buckets</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Bucket</th><th scope="col">State</th><th scope="col">Latest snapshot</th><th scope="col">Offsite up to</th></tr></thead>
+<tbody>{{range .Buckets}}
+<tr><th scope="row"><a href="{{.Href}}">{{.Text}}</a></th><td>{{template "mark" .State}}</td><td>{{with .Latest}}{{template "when" .}}{{else}}None yet{{end}}</td><td>{{with .Safe}}{{template "when" .}}{{else}}Nothing yet{{end}}</td></tr>{{end}}
+</tbody></table></div>
+{{end}}
+{{if .Friends}}
+<h2>Friends</h2>
+<div class="scroll"><table>
+<thead><tr><th scope="col">Friend</th><th scope="col">State</th><th scope="col">You there</th><th scope="col">They here</th><th scope="col">Waiting to be sent</th></tr></thead>
+<tbody>{{range .Friends}}
+<tr><th scope="row"><a class="id" href="{{.Href}}" title="{{.Title}}">{{.Text}}</a></th><td>{{template "mark" .State}}</td><td>{{template "meter" .There}}</td><td>{{template "meter" .Here}}</td><td>{{.Waiting}}{{with .Lag}}<br><small>{{.}}</small>{{end}}</td></tr>{{end}}
+</tbody></table></div>
+{{end}}
+{{if not .New}}<h2>Room</h2>{{template "facts" .Room}}{{end}}
+{{end}}

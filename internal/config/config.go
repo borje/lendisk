@@ -70,7 +70,9 @@ type Config struct {
 	Verify Verify `toml:"verify"`
 	// Metrics is [metrics]: the Prometheus endpoint (OPS-4).
 	Metrics Metrics `toml:"metrics"`
-	Log     Log     `toml:"log"`
+	// Web is [web]: the status page (OPS-9).
+	Web Web `toml:"web"`
+	Log Log `toml:"log"`
 }
 
 // Verify is the [verify] section (VER-1a, #105).
@@ -81,6 +83,11 @@ type Verify struct {
 // Metrics is the [metrics] section (OPS-4, #43).
 type Metrics struct {
 	Listen string `toml:"listen" help:"loopback address (IP and port) where the daemon serves Prometheus metrics at /metrics (OPS-4), such as 127.0.0.1:9101; empty for none. Never a network address; refused on a lender-only node (PEER-9)"`
+}
+
+// Web is the [web] section (OPS-9, #122).
+type Web struct {
+	Listen string `toml:"listen" help:"loopback address (IP and port) where the daemon serves a web page showing what lendisk status reports (OPS-9), such as 127.0.0.1:9102; empty for none. It has no login: any user or program on this machine can read it. Never a network address; refused on a lender-only node (PEER-9)"`
 }
 
 // Lending is the [lending] section (LEND-1, LEND-8).
@@ -571,6 +578,13 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("metrics.listen = %q: %w", m, err))
 		}
 	}
+	if w := c.Web.Listen; w != "" {
+		if c.Role == "lender" {
+			errs = append(errs, errors.New("web.listen: a lender-only node has no status page (PEER-9); remove it, use `lendisk status`, or set role = \"full\""))
+		} else if err := checkLoopbackIP(w); err != nil {
+			errs = append(errs, fmt.Errorf("web.listen = %q: %w", w, err))
+		}
+	}
 	for i, l := range c.Endpoint.Listen {
 		if err := l.check(); err != nil {
 			errs = append(errs, fmt.Errorf("endpoint.listen entry %d (%s): %w", i+1, l, err))
@@ -662,8 +676,8 @@ func checkLoopback(addr string) error {
 }
 
 // checkLoopbackIP accepts host:port where host is a loopback IP literal:
-// metrics are never served on a network address (OPS-4, SEC-8), and a
-// name could resolve to one.
+// metrics and the status page are never served on a network address
+// (OPS-4, OPS-9, SEC-8), and a name could resolve to one.
 func checkLoopbackIP(addr string) error {
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -673,7 +687,7 @@ func checkLoopbackIP(addr string) error {
 		return fmt.Errorf("bad port %q; want a loopback address such as 127.0.0.1:9101", port)
 	}
 	if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
-		return errors.New("must be a loopback IP address such as 127.0.0.1:9101 or [::1]:9101; metrics are never served on a network address")
+		return errors.New("must be a loopback IP address such as 127.0.0.1:9101 or [::1]:9101; it is never served on a network address")
 	}
 	return nil
 }

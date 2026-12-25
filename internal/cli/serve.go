@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"github.com/borje/lendisk/internal/undelete"
 	"github.com/borje/lendisk/internal/verify"
 	"github.com/borje/lendisk/internal/version"
+	"github.com/borje/lendisk/internal/web"
 )
 
 // lendingOnlyLog is what a lender-only daemon logs once it lends
@@ -172,7 +174,7 @@ func (a *app) serveCmd() *cobra.Command {
 
 			ctx, cancel := context.WithCancel(ctx)
 			defer cancel()
-			errc := make(chan error, 13) // gateway, LAN, loopback, metrics, replication, verification, undelete, farewell, alerts, quota, manifest, recovery, reload
+			errc := make(chan error, 14) // gateway, LAN, loopback, metrics, web, replication, verification, undelete, farewell, alerts, quota, manifest, recovery, reload
 			// Pacing (REPL-6, REPL-7, LEND-5): one pacer for every transfer
 			// over the tunnel, changed without a restart by the reloader.
 			pacer := pace.New(a.clock)
@@ -304,6 +306,30 @@ func (a *app) serveCmd() *cobra.Command {
 					}}
 					running++
 					go func() { errc <- ms.Serve(ctx, mln) }()
+				}
+
+				// The status page (OPS-9, #122), on loopback like the
+				// metrics: the document `status --json` prints, read
+				// from this daemon's lendisk.db at each request.
+				if cfg.Web.Listen != "" {
+					wln, err := listenLoopback(cfg.Web.Listen)
+					if err != nil {
+						cancel()
+						for i := 0; i < running; i++ {
+							<-errc
+						}
+						return fmt.Errorf("web: %w", err)
+					}
+					log.Info("status page listening", "address", wln.Addr().String())
+					page := web.New(func(ctx context.Context) ([]byte, error) {
+						st, err := a.collectStatus(ctx, cfg, id, db, profiles, log)
+						if err != nil {
+							return nil, err
+						}
+						return json.Marshal(st)
+					}, a.clock, log)
+					running++
+					go func() { errc <- page.Serve(ctx, wln) }()
 				}
 
 				// Replication to friends (#18) never blocks the endpoint

@@ -822,3 +822,40 @@ func TestTailscaleBootstrapIsAutoUnlessSet(t *testing.T) {
 		}
 	}
 }
+
+// OPS-9, SEC-8 (#122): the status page is served on loopback only, and
+// off by default.
+func TestWebListenLoopbackOnly(t *testing.T) {
+	none := filepath.Join(t.TempDir(), "none.toml")
+	l, err := load(t, []string{"--config", none}, nil)
+	if err != nil || l.Web.Listen != "" {
+		t.Fatalf("default web.listen %q: %v", l.Web.Listen, err)
+	}
+	for _, bad := range []string{"192.168.1.10:9102", "0.0.0.0:9102", "[::]:9102", ":9102", "localhost:9102",
+		"example.com:9102", "127.0.0.1", "127.0.0.1:99999", "[fd00::1]:9102"} {
+		_, err := load(t, []string{"--config", none, "LENDISK_WEB_LISTEN=" + bad}, nil)
+		if err == nil || !strings.Contains(err.Error(), "web.listen") || !strings.Contains(err.Error(), "loopback") {
+			t.Errorf("accepted %q: %v", bad, err)
+		}
+	}
+	for _, good := range []string{"127.0.0.1:9102", "127.0.0.2:9102", "[::1]:9102", "127.0.0.1:0"} {
+		if _, err := load(t, []string{"--config", none, "LENDISK_WEB_LISTEN=" + good}, nil); err != nil {
+			t.Errorf("refused %q: %v", good, err)
+		}
+	}
+}
+
+// OPS-9, PEER-9 (#122): nothing listens on loopback on a lender-only
+// node, so web.listen is refused there; empty is no listener, in either
+// role.
+func TestLenderOnlyRefusesTheStatusPage(t *testing.T) {
+	_, err := load(t, []string{"--config", writeFile(t, "role = \"lender\"\n[web]\nlisten = \"127.0.0.1:9102\"\n")}, nil)
+	if err == nil || !strings.Contains(err.Error(), "web.listen") || !strings.Contains(err.Error(), "PEER-9") {
+		t.Errorf("lender-only profile accepted web.listen: %v", err)
+	}
+	for _, role := range []string{"full", "lender"} {
+		if _, err := load(t, []string{"--config", writeFile(t, "role = \""+role+"\"\n[web]\nlisten = \"\"\n")}, nil); err != nil {
+			t.Errorf("%s with the page off: %v", role, err)
+		}
+	}
+}

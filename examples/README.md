@@ -71,6 +71,11 @@ versitygw on the internal unix socket; versitygw opens no TCP port.
 - `127.0.0.1:9101` TCP: Prometheus metrics at `/metrics` (OPS-4), where
   `[metrics] listen` sets it; off by default. Refused in the
   lender-only profile, where nothing listens on loopback (PEER-9).
+- `127.0.0.1:9102` TCP: the status page (OPS-9), where `[web] listen`
+  sets it; off by default and refused in the lender-only profile. It has
+  no login: any user or program on the host can read it. From another
+  machine, use `ssh -L 9102:127.0.0.1:9102 <host>`. The commands it
+  suggests run here as `docker compose exec lendisk lendisk …`.
 - The tailcat tunnel: one UDP port for WireGuard, chosen by tailcat,
   carrying the lender-facing S3 and control API on port 9000 inside it.
 - `/var/lib/lendisk/run/gw.sock`: internal, lendisk's bridge to

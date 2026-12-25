@@ -1,0 +1,24 @@
+{{define "mark"}}{{if .Text}}<span class="mark {{.Tone}}">{{with .Symbol}}<span aria-hidden="true">{{.}}</span> {{end}}{{.Text}}</span>{{end}}{{end}}
+
+{{define "when"}}<time datetime="{{.ISO}}" title="{{.Exact}}">{{.Ago}}</time>{{end}}
+
+{{define "meter"}}<span class="meter{{if .High}} high{{end}}"><svg viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true"><rect width="{{.Width}}" height="8"/></svg><span>{{.Used}} of {{.Of}}</span></span>{{end}}
+
+{{define "notes"}}{{range .}}
+<section class="note{{if .Urgent}} urgent{{end}}">
+<h3>{{.Title}}{{range .About}} <a class="about" href="{{.Href}}"{{if .Title}} title="{{.Title}}"{{end}}>{{.Text}}</a>{{end}}</h3>
+{{if .Text}}<p>{{.Text}}</p>{{end}}
+{{range .Commands}}{{template "command" .}}{{end}}
+{{with .Since}}<p class="since">Since {{.Exact}} ({{.Ago}})</p>{{end}}
+</section>{{end}}{{end}}
+
+{{define "command"}}<div class="command"><code tabindex="0">{{.}}</code><button type="button" data-copy="{{.}}" hidden>Copy</button></div>{{end}}
+
+{{define "facts"}}<dl>{{range .}}
+<dt>{{.Name}}</dt><dd>
+{{- if .Copy}}{{template "command" .Text}}
+{{- else if .Meter}}{{template "meter" .Meter}}
+{{- else if .Mark}}{{template "mark" .Mark}}
+{{- else if .When}}{{template "when" .When}}{{with .More}}, {{.}}{{end}}
+{{- else}}{{.Text}}{{end}}</dd>{{end}}
+</dl>{{end}}

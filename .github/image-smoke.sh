@@ -5,7 +5,8 @@
 # networking, the config and data directories as the only volumes.
 # It initialises a node from a fixed phrase, serves, and checks that the
 # daemon answers `status`, that the process holds no capability and is
-# not root, and that `bucket add` works against the running daemon.
+# not root, that `bucket add` works against the running daemon, and that
+# the status page (OPS-9) shows the bucket on the host's loopback.
 # The container is removed on exit; the image is left alone.
 # Usage: image-smoke.sh IMAGE [NAME]
 set -euo pipefail
@@ -15,12 +16,16 @@ WORK=$(mktemp -d)
 trap 'docker rm -f "$NAME" >/dev/null 2>&1 || true; rm -rf "$WORK"' EXIT
 mkdir -m 0700 "$WORK/config" "$WORK/data"
 
-# A port nothing else on the host uses, for the loopback endpoint.
-PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+# Ports nothing else on the host uses, for the loopback endpoint and the
+# status page.
+read -r PORT WEB < <(python3 -c 'import socket
+a, b = socket.socket(), socket.socket()
+a.bind(("127.0.0.1", 0)); b.bind(("127.0.0.1", 0))
+print(a.getsockname()[1], b.getsockname()[1])')
 
 run=(--user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges:true
 	--read-only --tmpfs /tmp --network host
-	-e LENDISK_ENDPOINT_LOOPBACK="127.0.0.1:$PORT"
+	-e LENDISK_ENDPOINT_LOOPBACK="127.0.0.1:$PORT" -e LENDISK_WEB_LISTEN="127.0.0.1:$WEB"
 	-v "$WORK/config:/etc/lendisk" -v "$WORK/data:/var/lib/lendisk")
 
 # The BIP-39 test phrase: init --restore reads it from stdin, so no
@@ -52,4 +57,7 @@ awk '/^Uid:/ { if ($2 == 0 || $3 == 0) bad = 1 }
 [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$NAME")" = true ]
 
 docker exec "$NAME" lendisk bucket add smoke --profile restic | grep -q "RESTIC_REPOSITORY=s3:http://127.0.0.1:$PORT/smoke"
+curl -fsS "http://127.0.0.1:$WEB/bucket/smoke" >"$WORK/page.html"
+grep -q '<h1>smoke</h1>' "$WORK/page.html"
+curl -fsS "http://127.0.0.1:$WEB/static/style.css" >/dev/null
 echo "image smoke test passed: $IMAGE"

@@ -7602,7 +7602,8 @@ the handler's own reads and is never cancelled; nothing below
   `tailscale_bootstrap`, `accept_peer_hints`; NET-5, NET-5a) and
   `lendisk relay`'s `[relay]`, the address's bootstrap region `[tunnel]`
   (`region`, SEC-14, and `port`, NET-3), alerts `[alerts]` (`command`, `webhook`,
-  `unreachable_after`) and metrics `[metrics]` (`listen`, OPS-4). There are no
+  `unreachable_after`) metrics `[metrics]` (`listen`, OPS-4) and the status page `[web]`
+  (`listen`, OPS-9). There are no
   `[[peer]]` or `[[overflow]]` entries: `peer add`, `peer quota` and
   `overflow add` write `lendisk.db`.
   *Decision (#121, 2026-12-25): few flags.* Every setting used to be a
@@ -7653,39 +7654,53 @@ the handler's own reads and is never cancelled; nothing below
   previous commit until there is a tag, makes a node and a bucket. This
   commit migrates it, adds a bucket and serves. The earlier binary then
   runs `status`, lists the new bucket, adds one and serves.
-- **OPS-9, the status page (#122; planned, not built).** Package `web`; the
-  daemon serves one HTML page on `web.listen` (`LENDISK_WEB_LISTEN`), a
+- **OPS-9, the status page (#122).** Package `web`; the
+  daemon serves HTML pages on `web.listen` (`LENDISK_WEB_LISTEN`), a
   loopback IP literal and port, empty and so off by default, for the
   reasons given for `metrics.listen` (OPS-4). `Config.Validate` applies
   the same address rule and refuses any value in the lender role
   (PEER-9), and `serve` checks the bound address again
   (`listenLoopback`, SEC-8).
-  - *One source.* The collection now inside `statusCmd` becomes a
-    function returning `Status`, read from one snapshot; `status`,
-    `status --json` and the page all render that value, so they cannot
-    disagree.
+  - *One source.* `cli.collectStatus` reads `Status` from one snapshot;
+    `status` and `status --json` print it, and the page is given the
+    `status --json` document itself, so they cannot disagree. `web.Status`
+    names the fields it reads of that document, whose fields are never
+    renamed or removed; `TestThePageReadsFieldsStatusHas` compares the
+    two types, and `TestThePageNamesEveryAlert` its alert titles with
+    `alert.Kinds`. *Rejected:* moving some forty status types to a
+    package both import, for the same guarantee. The document is read at
+    each request, one at a time, since each read walks `lendisk.db`. The
+    daemon's settings are those it started with, where `status` reads
+    the file.
   - *Requests.* `GET` and `HEAD` only (else 405). A `Host` other than a
     loopback IP literal or `localhost`, with any port, is refused: that
     stops DNS rebinding, and any port is accepted because an SSH tunnel
     may use another. A reverse proxy that forwards its own name is
     refused too. A `Content-Security-Policy` allows this origin only
     and no framing.
+  - *Text from friends.* Object keys, errors and alert messages can come
+    from a friend's node. `html/template` escapes them, and a command to
+    copy quotes each argument for a shell; none is offered for a key with
+    a control or invisible character, or one that starts with a dash
+    (`TestAHostileNameIsNeitherMarkupNorACommand`).
   - *Layout (chosen by the user, 2026-12-25, from three prototypes):
-    a list and a detail.* The list, beside the detail or a strip above it on a narrow
-    screen, names the overview, each bucket, friend and overflow
-    target, and this node. An entry shows the worst thing known about
-    it (`92% used`, `Offline`, `3 refused`), so the list never hides
-    an alert. The overview opens with whether every bucket is offsite,
+    a list and a detail.* The list, beside the detail or a strip above
+    it on a narrow screen, names the overview, each bucket, friend and
+    overflow target, and this node. An entry shows the worst thing known
+    about it (`92% used`, `Not answering`, `3 refused`), so the list
+    never hides an alert. The overview opens with whether every bucket is offsite,
     then the pending alerts with a command to copy where one helps,
     then a table of buckets and one of friends (quota both ways and
     queue). What is rare (recovery, seeds, ended friendships) is on
     the overview only while it applies. Each entry is a plain link to
-    its own URL, so the page works without JavaScript; one small
-    embedded script serves the copy buttons.
+    its own URL (`/bucket/<name>`, `/friend/<id>`, `/overflow/<name>`,
+    `/node`), so the page works without JavaScript; one small embedded
+    script serves the copy buttons, shows times in the browser's zone
+    and reloads the page each minute.
   - *Rendering.* `html/template` and one stylesheet, embedded with
     `go:embed`; no dependency, no build step and no file outside the
-    binary, so the read-only image needs no change. The page reloads
-    itself, and is in English like the CLI. Friends have no names in
+    binary, so the read-only image needs no change. The page
+    is in English like the CLI. Friends have no names in
     `status`, so a friend is a shortened node ID with the whole ID to
     copy.
   - *Containers.* Supported with `network_mode: host` (D2), where the
@@ -7810,7 +7825,8 @@ the handler's own reads and is never cancelled; nothing below
   every `PATCH`, which S3 does not use and every admin route does. lendisk's
   listeners are the bridge (§3.7) on loopback S3, on each configured
   `endpoint.listen` address (EP-17) and on the one tunnel port inside
-  tailcat; loopback metrics when `metrics.listen` is set (OPS-4), never in
+  tailcat; loopback metrics when `metrics.listen` is set (OPS-4) and the
+  status page when `web.listen` is (OPS-9), neither in
   the lender-only profile; the
   internal `gw.sock`; and the loopback listener `peer forward` opens
   while that command runs (NET-7b). tailcat's one UDP socket on all
@@ -7818,9 +7834,10 @@ the handler's own reads and is never cancelled; nothing below
   process and no other socket. Every listener is one REQUIREMENTS.md
   names. Checked with `ss -lntup` and `ss -lxp`, with and without an
   `endpoint.listen` entry. `TestListenerAuditShowsOnlyTheNamedSockets`
-  (#44) reads the daemon's sockets from `/proc/self` in both cases.
+  (#44) reads the daemon's sockets from `/proc/self` in both cases, and
+  with `web.listen` set (#122).
   The new TCP listeners must be exactly the loopback endpoint and the
-  configured address. The datagram sockets must be tailcat's on the
+  configured addresses. The datagram sockets must be tailcat's on the
   wildcard address, one per address family. The only unix listener
   must be `gw.sock`.
 - **SEC-9** The classification is Go code: `gateway.Surface`, one entry

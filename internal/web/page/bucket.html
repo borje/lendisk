@@ -1,0 +1,6 @@
+{{define "main"}}{{with .Bucket}}
+<h1>{{.Text}}</h1>
+<p>{{template "mark" .State}}</p>
+{{template "notes" .Notes}}
+{{template "facts" .Facts}}
+{{end}}{{end}}

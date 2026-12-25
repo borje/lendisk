@@ -99,6 +99,31 @@ restic backup ~ && lendisk status --wait laptop --timeout 6h
 # 0 offsite; 3 timed out; 4 cannot be as things stand (status says why)
 ```
 
+### Status page
+
+lendisk can show what `lendisk status` reports as a web page: whether
+your backups are offsite, alerts, buckets, friends and quotas. It is off
+until you give it an address, in `lendisk.toml` (then restart `serve`):
+
+```toml
+[web]
+listen = "127.0.0.1:9102"
+```
+
+Open <http://127.0.0.1:9102> on the same machine. From another one, use an
+SSH tunnel: `ssh -L 9102:127.0.0.1:9102 <your server>`, then the same
+address there.
+
+- The page only shows; you change things with the commands it suggests. In
+  a container, put `docker exec <container>` before them.
+- It has no login: any user or program on the machine can read it (friends'
+  node IDs and IP addresses, bucket names, alerts), but no key or password
+  is on it. That is why it listens on loopback only, and answers only to
+  `127.0.0.1`, `[::1]` and `localhost`; a reverse proxy that passes on its
+  own name is refused.
+- A container needs `network_mode: host`, as in [examples/](examples/). On a
+  bridge network the page cannot be reached, even with a published port.
+
 Profiles: `restic`, `kopia` and `generic` (any S3 tool, such as rclone or
 Duplicacy). A generic bucket is not encrypted, so friends can read it;
 `bucket add` wants `--i-understand-no-encryption` for one. With rclone, pass
@@ -190,6 +215,7 @@ defaults (not `alerts.webhook`, which may be a secret).
 | `alerts.webhook` | none | http(s) URL each alert's JSON is POSTed to |
 | `alerts.unreachable_after` | `24h` | alert when a friend has not answered for this long |
 | `metrics.listen` | none | loopback IP and port where the daemon serves Prometheus metrics at `/metrics`, such as `127.0.0.1:9101`; never a network address, and refused with `role = "lender"` |
+| `web.listen` | none | loopback IP and port where the daemon serves the [status page](#status-page), such as `127.0.0.1:9102`; never a network address, and refused with `role = "lender"` |
 | `log.level` | `info` | `debug`, `info`, `warn`, `error` |
 | `log.format` | `text` | `text` (logfmt) or `json` |
 

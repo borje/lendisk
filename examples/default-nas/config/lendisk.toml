@@ -34,6 +34,9 @@ role = "full"
 [metrics]
 listen = "127.0.0.1:9101"   # Prometheus at /metrics (OPS-4); loopback only
 
+[web]
+listen = "127.0.0.1:9102"   # the status page (OPS-9); loopback only, no login
+
 [store]
 # One store serves both roles (D15): Anna's own buckets and every
 # lent-<id>-<sealed> buckets her friends write sit side by side as plain files.

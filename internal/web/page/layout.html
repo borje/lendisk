@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{.Title}} - lendisk</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<nav aria-label="What to show">
+{{- $selected := .Selected}}
+{{- range .Nav}}
+{{- if .Title}}<h2>{{.Title}}</h2>{{end}}
+<ul>
+{{- range .Entries}}
+<li><a href="{{.Href}}"{{if .Title}} title="{{.Title}}"{{end}}{{if eq .Href $selected}} aria-current="page"{{end}}><span{{if .Code}} class="id"{{end}}>{{.Text}}</span>{{template "mark" .Mark}}</a></li>
+{{- end}}
+</ul>
+{{- end}}
+<p class="checked">Checked <time datetime="{{.Checked.ISO}}" data-clock>{{.Checked.Exact}}</time></p>
+</nav>
+<main>
+{{template "main" .}}
+</main>
+</body>
+</html>

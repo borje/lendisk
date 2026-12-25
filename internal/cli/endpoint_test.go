@@ -214,7 +214,8 @@ func TestListenerAuditShowsOnlyTheNamedSockets(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		listen bool
-	}{{"loopback only", false}, {"with endpoint.listen", true}} {
+		web    bool
+	}{{"loopback only", false, false}, {"with endpoint.listen", true, false}, {"with web.listen", false, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			n := newNode(t)
 			n.mustInit(t)
@@ -222,6 +223,11 @@ func TestListenerAuditShowsOnlyTheNamedSockets(t *testing.T) {
 			if tc.listen {
 				lan = freeAddr(t, ip)
 				n.listenOn(t, fmt.Sprintf("address = %q", lan))
+			}
+			var page string
+			if tc.web {
+				page = freeAddr(t, "127.0.0.1")
+				n.setWeb(t, page)
 			}
 			before, err := ownSockets()
 			if err != nil {
@@ -239,6 +245,10 @@ func TestListenerAuditShowsOnlyTheNamedSockets(t *testing.T) {
 			want := map[string]bool{d.addr: false}
 			if lan != "" {
 				want[lan] = false
+			}
+			lans := len(want) - 1
+			if page != "" { // the status page (OPS-9)
+				want[page] = false
 			}
 			udp, unix := 0, 0
 			for _, s := range after {
@@ -275,8 +285,8 @@ func TestListenerAuditShowsOnlyTheNamedSockets(t *testing.T) {
 			if unix != 1 {
 				t.Errorf("%d new unix listeners, want gw.sock alone", unix)
 			}
-			if st := n.status(); len(st.Endpoint.Listen) != len(want)-1 {
-				t.Errorf("status lists %d endpoint.listen addresses, want %d", len(st.Endpoint.Listen), len(want)-1)
+			if st := n.status(); len(st.Endpoint.Listen) != lans {
+				t.Errorf("status lists %d endpoint.listen addresses, want %d", len(st.Endpoint.Listen), lans)
 			}
 		})
 	}

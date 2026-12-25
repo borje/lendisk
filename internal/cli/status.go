@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"path/filepath"
 	"slices"
@@ -523,6 +524,8 @@ type StatusEndpoint struct {
 	// Metrics is where the daemon serves Prometheus metrics (OPS-4),
 	// absent when metrics.listen is empty.
 	Metrics string `json:"metrics,omitempty"`
+	// Web is the status page (OPS-9), absent when web.listen is empty.
+	Web string `json:"web,omitempty"`
 	// Listen is every non-loopback listener (EP-17), one per address.
 	Listen []StatusListener `json:"listen"`
 }
@@ -857,6 +860,236 @@ func reconciledLines(r StatusReconciled) []string {
 // StatusSchema is the current `status --json` schema number.
 const StatusSchema = 1
 
+// collectStatus reads the node's whole status from db: what `status`
+// and `status --json` print and the status page shows (OPS-1, OPS-9), so
+// none can say other than the rest. db has the clock and ReplaceAfter
+// the daemon judges friends with.
+func (a *app) collectStatus(ctx context.Context, cfg *config.Loaded, id *identity.Identity, db *state.DB,
+	profiles profile.Set, log *slog.Logger) (Status, error) {
+	st := Status{
+		Schema:   StatusSchema,
+		Version:  version.Version,
+		Node:     StatusNode{ID: id.NodeID().String(), Role: cfg.Role},
+		Paths:    StatusPaths{Config: cfg.ConfigDir(), Data: cfg.DataDir},
+		Versions: StatusVersions{Versitygw: gateway.Version(), Tailcat: transport.Version()},
+		Buckets:  []StatusBucket{},
+		Places:   []StatusPlace{},
+		Alerts:   []StatusAlert{},
+
+		FormerFriends: []StatusFormer{},
+	}
+	if cfg.Role == "full" {
+		st.Endpoint.S3 = "http://" + cfg.Endpoint.Loopback
+		if cfg.Metrics.Listen != "" {
+			st.Endpoint.Metrics = "http://" + cfg.Metrics.Listen + "/metrics"
+		}
+		if cfg.Web.Listen != "" {
+			st.Endpoint.Web = "http://" + cfg.Web.Listen + "/"
+		}
+	}
+	st.Endpoint.Listen = lanListeners(cfg)
+	// The whole report reads one snapshot, so a write the daemon
+	// commits meanwhile cannot tear it: a place and the capacity
+	// read before and after a pass (#110). The daemon writes on.
+	db, done, err := db.Snapshot(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	defer done()
+	if region, err := transport.SavedRegion(ctx, db); err != nil {
+		log.Warn("cannot read the saved tunnel region", "err", err)
+	} else if region != nil {
+		st.Node.Address = transport.AddressOf(id, region)
+	}
+	bs, err := db.Buckets(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	queues, err := db.QueueStats(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	refused, err := db.RefusedObjects(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	below, err := db.BelowCopies(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	replacing, err := db.Replacing(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	belowSince, err := db.BelowCopiesSince(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	cks, err := db.ChangedKeys(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	changed := map[string][]StatusChanged{}
+	for _, c := range cks {
+		changed[c.Bucket] = append(changed[c.Bucket], StatusChanged{Key: c.Key, Seq: c.Seq,
+			CapturedAt: c.CapturedAt.UTC().Format(time.RFC3339), Acknowledged: c.Acknowledged, SHA256: c.SHA256,
+			Places: c.Places, ReportedBy: append([]string{}, c.ReportedBy...)})
+	}
+	replicas, err := replicaStatus(ctx, db)
+	if err != nil {
+		return Status{}, err
+	}
+	recs, err := db.ReconcileStates(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	if st.StoreMarkerMissing, _, err = db.GetNode(ctx, state.NodeMarkerMissing); err != nil {
+		return Status{}, err
+	}
+	if st.Bitrot, err = bitrotStatus(ctx, db, a.now()); err != nil {
+		return Status{}, err
+	}
+	for _, b := range bs {
+		q, bc := queues[b.Name], below[b.Name]
+		off, err := offsiteStatus(ctx, db, b, profiles.Get(b.Profile))
+		if err != nil {
+			return Status{}, err
+		}
+		if changed[b.Name] == nil {
+			changed[b.Name] = []StatusChanged{}
+		}
+		if replicas[b.Name] == nil {
+			replicas[b.Name] = []StatusReplica{}
+		}
+		r := replacing[b.Name]
+		rs := StatusReplacing{Queued: r.Queued, QueuedBytes: r.QueuedBytes, Dropping: r.Dropping}
+		if bs, ok := belowSince[b.Name]; ok {
+			rs.BelowSince = bs.Since.UTC().Format(time.RFC3339)
+		}
+		st.Buckets = append(st.Buckets, StatusBucket{Name: b.Name, Profile: b.Profile, Copies: b.Copies, Replacing: rs,
+			Queue: StatusQueue{Objects: q.Entries, Bytes: q.Bytes, Pending: q.Pending}, Refused: refused[b.Name],
+			BelowCopies: StatusBelow{Objects: bc.Objects, Bytes: bc.Bytes}, SingleCopy: b.Copies == 1,
+			OutsideTrust: !profiles.Get(b.Profile).Encrypted, Offsite: off,
+			Changed: changed[b.Name], KopiaFormat1: kopiaFormat1(b), Replicas: replicas[b.Name],
+			Reconciled: reconciledStatus(b.Name, recs[b.Name])})
+	}
+	if st.Pool.Friends, err = db.PoolSize(ctx); err != nil {
+		return Status{}, err
+	}
+	st.Pool.SingleFriend = st.Pool.Friends == 1
+	if l, err := a.lendingStatus(ctx, cfg, db); err == nil {
+		st.Lending = &l
+	} else {
+		log.Warn("cannot read the lending cap", "err", err)
+	}
+	if st.Places, err = places(ctx, db, a.now()); err != nil {
+		return Status{}, err
+	}
+	if a.betweenStatusReads != nil {
+		a.betweenStatusReads()
+	}
+	if st.Capacity, err = a.capacityStatus(ctx, db, cfg.Replication.Copies.Int(), a.now()); err != nil {
+		return Status{}, err
+	}
+	as, err := db.ActiveAlerts(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	for _, al := range as {
+		st.Alerts = append(st.Alerts, StatusAlert{Kind: al.Kind, Subject: al.Subject, Message: al.Message,
+			RaisedAt: al.RaisedAt.UTC().Format(time.RFC3339)})
+	}
+	if st.Manifest, err = manifestStatus(ctx, db); err != nil {
+		return Status{}, err
+	}
+	formers, err := db.FormerFriends(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	for _, f := range formers {
+		sf := StatusFormer{Peer: f.Peer, RemovedAt: f.RemovedAt.UTC().Format(time.RFC3339), ByPeer: f.ByPeer,
+			NotifyError: f.NotifyError, PurgeAfter: f.PurgeAfter.UTC().Format(time.RFC3339)}
+		if !f.NotifiedAt.IsZero() {
+			sf.NotifiedAt = f.NotifiedAt.UTC().Format(time.RFC3339)
+		}
+		st.FormerFriends = append(st.FormerFriends, sf)
+	}
+	seeds, err := db.Seeds(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st.Seeds = []StatusSeed{}
+	for _, sd := range seeds {
+		ss := StatusSeed{Place: sd.Place, Bucket: sd.Bucket, Objects: sd.Objects, Bytes: sd.Bytes, Confirmed: sd.Confirmed,
+			ExportedAt: sd.ExportedAt.UTC().Format(time.RFC3339), Error: sd.Error, Outcome: sd.Outcome}
+		if !sd.CheckedAt.IsZero() {
+			ss.CheckedAt = sd.CheckedAt.UTC().Format(time.RFC3339)
+		}
+		if !sd.DoneAt.IsZero() {
+			ss.DoneAt = sd.DoneAt.UTC().Format(time.RFC3339)
+		} else {
+			ss.ExpiresAt = seedExpiry(sd).UTC().Format(time.RFC3339)
+		}
+		st.Seeds = append(st.Seeds, ss)
+	}
+	rls, err := db.Relists(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	gone, err := db.GonePlaces(ctx, a.now())
+	if err != nil {
+		return Status{}, err
+	}
+	st.Recovery.Pending = []StatusRelist{}
+	for _, r := range rls {
+		sr := StatusRelist{Place: r.Place, Bucket: r.Bucket, Error: r.Error}
+		if since, ok := gone[r.Place]; ok {
+			sr.GoneSince = since.UTC().Format(time.RFC3339)
+		}
+		st.Recovery.Pending = append(st.Recovery.Pending, sr)
+	}
+	cs, err := db.Conflicts(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st.Recovery.Conflicts = []StatusConflict{}
+	for _, c := range cs {
+		st.Recovery.Conflicts = append(st.Recovery.Conflicts, StatusConflict{Bucket: c.Bucket, Key: c.Key,
+			Reason: c.Reason, Places: c.Places})
+	}
+	ns, err := db.NewestKeys(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st.Recovery.Newest = []StatusNewest{}
+	for _, k := range ns {
+		st.Recovery.Newest = append(st.Recovery.Newest, StatusNewest{Bucket: k.Bucket, Key: k.Key, SHA256: k.SHA256,
+			DecidedBy: k.DecidedBy, Reason: k.Reason, Places: k.Places})
+	}
+	singles, err := db.SingleSources(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st.Recovery.Unverified = []StatusUnverified{}
+	if len(singles) > 0 {
+		for _, b := range bs {
+			if n := singles[b.Name]; n > 0 && !profiles.Get(b.Profile).Encrypted {
+				st.Recovery.Unverified = append(st.Recovery.Unverified, StatusUnverified{Bucket: b.Name, Objects: n})
+			}
+		}
+	}
+	sfs, err := db.SettleFailed(ctx)
+	if err != nil {
+		return Status{}, err
+	}
+	st.Recovery.SettleFailed = []StatusSettleFailed{}
+	for _, f := range sfs {
+		st.Recovery.SettleFailed = append(st.Recovery.SettleFailed, StatusSettleFailed{Place: f.Place, Bucket: f.Bucket,
+			Error: f.SettleError, Failures: f.SettleFailures, TriedAt: f.SettleTriedAt.UTC().Format(time.RFC3339)})
+	}
+	return st, nil
+}
+
 func (a *app) statusCmd() *cobra.Command {
 	var asJSON, quiet bool
 	var wait string
@@ -901,25 +1134,6 @@ friend, or with no room in the pool), which status shows.`,
 			if quiet {
 				return nil
 			}
-			st := Status{
-				Schema:   StatusSchema,
-				Version:  version.Version,
-				Node:     StatusNode{ID: id.NodeID().String(), Role: cfg.Role, Address: nodeAddress(cmd.Context(), cfg, id, log)},
-				Paths:    StatusPaths{Config: cfg.ConfigDir(), Data: cfg.DataDir},
-				Versions: StatusVersions{Versitygw: gateway.Version(), Tailcat: transport.Version()},
-				Buckets:  []StatusBucket{},
-				Places:   []StatusPlace{},
-				Alerts:   []StatusAlert{},
-
-				FormerFriends: []StatusFormer{},
-			}
-			if cfg.Role == "full" {
-				st.Endpoint.S3 = "http://" + cfg.Endpoint.Loopback
-				if cfg.Metrics.Listen != "" {
-					st.Endpoint.Metrics = "http://" + cfg.Metrics.Listen + "/metrics"
-				}
-			}
-			st.Endpoint.Listen = lanListeners(cfg)
 			db, err := state.Open(cmd.Context(), cfg.DataDir, log)
 			if err != nil {
 				return err
@@ -927,203 +1141,13 @@ friend, or with no room in the pool), which status shows.`,
 			defer db.Close()
 			// As the daemon judges reachability: which friends are gone (D6).
 			db.Clock, db.ReplaceAfter = a.clock, cfg.ReplaceAfter()
-			// The whole report reads one snapshot, so a write the daemon
-			// commits meanwhile cannot tear it: a place and the capacity
-			// read before and after a pass (#110). The daemon writes on.
-			db, done, err := db.Snapshot(cmd.Context())
-			if err != nil {
-				return err
-			}
-			defer done()
-			bs, err := db.Buckets(cmd.Context())
-			if err != nil {
-				return err
-			}
-			queues, err := db.QueueStats(cmd.Context())
-			if err != nil {
-				return err
-			}
-			refused, err := db.RefusedObjects(cmd.Context())
-			if err != nil {
-				return err
-			}
-			below, err := db.BelowCopies(cmd.Context())
-			if err != nil {
-				return err
-			}
-			replacing, err := db.Replacing(cmd.Context())
-			if err != nil {
-				return err
-			}
-			belowSince, err := db.BelowCopiesSince(cmd.Context())
-			if err != nil {
-				return err
-			}
 			profiles, err := profile.Load(filepath.Join(cfg.ConfigDir(), "profiles"))
 			if err != nil {
 				return err
 			}
-			cks, err := db.ChangedKeys(cmd.Context())
+			st, err := a.collectStatus(cmd.Context(), cfg, id, db, profiles, log)
 			if err != nil {
 				return err
-			}
-			changed := map[string][]StatusChanged{}
-			for _, c := range cks {
-				changed[c.Bucket] = append(changed[c.Bucket], StatusChanged{Key: c.Key, Seq: c.Seq,
-					CapturedAt: c.CapturedAt.UTC().Format(time.RFC3339), Acknowledged: c.Acknowledged, SHA256: c.SHA256,
-					Places: c.Places, ReportedBy: append([]string{}, c.ReportedBy...)})
-			}
-			replicas, err := replicaStatus(cmd.Context(), db)
-			if err != nil {
-				return err
-			}
-			recs, err := db.ReconcileStates(cmd.Context())
-			if err != nil {
-				return err
-			}
-			if st.StoreMarkerMissing, _, err = db.GetNode(cmd.Context(), state.NodeMarkerMissing); err != nil {
-				return err
-			}
-			if st.Bitrot, err = bitrotStatus(cmd.Context(), db, a.now()); err != nil {
-				return err
-			}
-			for _, b := range bs {
-				q, bc := queues[b.Name], below[b.Name]
-				off, err := offsiteStatus(cmd.Context(), db, b, profiles.Get(b.Profile))
-				if err != nil {
-					return err
-				}
-				if changed[b.Name] == nil {
-					changed[b.Name] = []StatusChanged{}
-				}
-				if replicas[b.Name] == nil {
-					replicas[b.Name] = []StatusReplica{}
-				}
-				r := replacing[b.Name]
-				rs := StatusReplacing{Queued: r.Queued, QueuedBytes: r.QueuedBytes, Dropping: r.Dropping}
-				if bs, ok := belowSince[b.Name]; ok {
-					rs.BelowSince = bs.Since.UTC().Format(time.RFC3339)
-				}
-				st.Buckets = append(st.Buckets, StatusBucket{Name: b.Name, Profile: b.Profile, Copies: b.Copies, Replacing: rs,
-					Queue: StatusQueue{Objects: q.Entries, Bytes: q.Bytes, Pending: q.Pending}, Refused: refused[b.Name],
-					BelowCopies: StatusBelow{Objects: bc.Objects, Bytes: bc.Bytes}, SingleCopy: b.Copies == 1,
-					OutsideTrust: !profiles.Get(b.Profile).Encrypted, Offsite: off,
-					Changed: changed[b.Name], KopiaFormat1: kopiaFormat1(b), Replicas: replicas[b.Name],
-					Reconciled: reconciledStatus(b.Name, recs[b.Name])})
-			}
-			if st.Pool.Friends, err = db.PoolSize(cmd.Context()); err != nil {
-				return err
-			}
-			st.Pool.SingleFriend = st.Pool.Friends == 1
-			if l, err := a.lendingStatus(cmd.Context(), cfg, db); err == nil {
-				st.Lending = &l
-			} else {
-				log.Warn("cannot read the lending cap", "err", err)
-			}
-			if st.Places, err = places(cmd.Context(), db, a.now()); err != nil {
-				return err
-			}
-			if a.betweenStatusReads != nil {
-				a.betweenStatusReads()
-			}
-			if st.Capacity, err = a.capacityStatus(cmd.Context(), db, cfg.Replication.Copies.Int(), a.now()); err != nil {
-				return err
-			}
-			as, err := db.ActiveAlerts(cmd.Context())
-			if err != nil {
-				return err
-			}
-			for _, al := range as {
-				st.Alerts = append(st.Alerts, StatusAlert{Kind: al.Kind, Subject: al.Subject, Message: al.Message,
-					RaisedAt: al.RaisedAt.UTC().Format(time.RFC3339)})
-			}
-			if st.Manifest, err = manifestStatus(cmd.Context(), db); err != nil {
-				return err
-			}
-			formers, err := db.FormerFriends(cmd.Context())
-			if err != nil {
-				return err
-			}
-			for _, f := range formers {
-				sf := StatusFormer{Peer: f.Peer, RemovedAt: f.RemovedAt.UTC().Format(time.RFC3339), ByPeer: f.ByPeer,
-					NotifyError: f.NotifyError, PurgeAfter: f.PurgeAfter.UTC().Format(time.RFC3339)}
-				if !f.NotifiedAt.IsZero() {
-					sf.NotifiedAt = f.NotifiedAt.UTC().Format(time.RFC3339)
-				}
-				st.FormerFriends = append(st.FormerFriends, sf)
-			}
-			seeds, err := db.Seeds(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st.Seeds = []StatusSeed{}
-			for _, sd := range seeds {
-				ss := StatusSeed{Place: sd.Place, Bucket: sd.Bucket, Objects: sd.Objects, Bytes: sd.Bytes, Confirmed: sd.Confirmed,
-					ExportedAt: sd.ExportedAt.UTC().Format(time.RFC3339), Error: sd.Error, Outcome: sd.Outcome}
-				if !sd.CheckedAt.IsZero() {
-					ss.CheckedAt = sd.CheckedAt.UTC().Format(time.RFC3339)
-				}
-				if !sd.DoneAt.IsZero() {
-					ss.DoneAt = sd.DoneAt.UTC().Format(time.RFC3339)
-				} else {
-					ss.ExpiresAt = seedExpiry(sd).UTC().Format(time.RFC3339)
-				}
-				st.Seeds = append(st.Seeds, ss)
-			}
-			rls, err := db.Relists(cmd.Context())
-			if err != nil {
-				return err
-			}
-			gone, err := db.GonePlaces(cmd.Context(), a.now())
-			if err != nil {
-				return err
-			}
-			st.Recovery.Pending = []StatusRelist{}
-			for _, r := range rls {
-				sr := StatusRelist{Place: r.Place, Bucket: r.Bucket, Error: r.Error}
-				if since, ok := gone[r.Place]; ok {
-					sr.GoneSince = since.UTC().Format(time.RFC3339)
-				}
-				st.Recovery.Pending = append(st.Recovery.Pending, sr)
-			}
-			cs, err := db.Conflicts(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st.Recovery.Conflicts = []StatusConflict{}
-			for _, c := range cs {
-				st.Recovery.Conflicts = append(st.Recovery.Conflicts, StatusConflict{Bucket: c.Bucket, Key: c.Key,
-					Reason: c.Reason, Places: c.Places})
-			}
-			ns, err := db.NewestKeys(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st.Recovery.Newest = []StatusNewest{}
-			for _, k := range ns {
-				st.Recovery.Newest = append(st.Recovery.Newest, StatusNewest{Bucket: k.Bucket, Key: k.Key, SHA256: k.SHA256,
-					DecidedBy: k.DecidedBy, Reason: k.Reason, Places: k.Places})
-			}
-			singles, err := db.SingleSources(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st.Recovery.Unverified = []StatusUnverified{}
-			if len(singles) > 0 {
-				for _, b := range bs {
-					if n := singles[b.Name]; n > 0 && !profiles.Get(b.Profile).Encrypted {
-						st.Recovery.Unverified = append(st.Recovery.Unverified, StatusUnverified{Bucket: b.Name, Objects: n})
-					}
-				}
-			}
-			sfs, err := db.SettleFailed(cmd.Context())
-			if err != nil {
-				return err
-			}
-			st.Recovery.SettleFailed = []StatusSettleFailed{}
-			for _, f := range sfs {
-				st.Recovery.SettleFailed = append(st.Recovery.SettleFailed, StatusSettleFailed{Place: f.Place, Bucket: f.Bucket,
-					Error: f.SettleError, Failures: f.SettleFailures, TriedAt: f.SettleTriedAt.UTC().Format(time.RFC3339)})
 			}
 			if asJSON {
 				enc := json.NewEncoder(a.out)
@@ -1143,6 +1167,9 @@ friend, or with no room in the pool), which status shows.`,
 			}
 			if st.Endpoint.Metrics != "" {
 				fmt.Fprintf(a.out, "Metrics: %s\n", st.Endpoint.Metrics)
+			}
+			if st.Endpoint.Web != "" {
+				fmt.Fprintf(a.out, "Web:     %s\n", st.Endpoint.Web)
 			}
 			fmt.Fprintf(a.out, "Buckets: %d\n", len(st.Buckets))
 			for _, b := range st.Buckets {
