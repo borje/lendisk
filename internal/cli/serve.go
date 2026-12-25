@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -121,7 +124,7 @@ func (a *app) serveCmd() *cobra.Command {
 				}
 			}
 			floor, _ := config.ParseFloor(cfg.Store.FreeSpaceFloor)
-			if err := a.checker().Check(cfg.StorePath(), floor); err != nil {
+			if err := a.openStore(ctx, db, cfg.StorePath(), floor, log); err != nil {
 				return err
 			}
 			profiles, err := profile.Load(filepath.Join(cfg.ConfigDir(), "profiles"))
@@ -499,6 +502,41 @@ func (a *app) serveCmd() *cobra.Command {
 	}
 	a.flags.StorePathFlag(cmd.Flags())
 	return cmd
+}
+
+// storeUsedNode is the node-table key holding when serve first ran with
+// a store that passed its checks.
+const storeUsedNode = "store_used"
+
+// openStore checks the store directory (EP-12). One that is missing is
+// made if db has never known a store, as after the data directory was
+// emptied; otherwise it may be on a disk that is not mounted, and an
+// empty one in its place would take the backups, so it is refused.
+func (a *app) openStore(ctx context.Context, db *state.DB, dir string, floor config.Floor, log *slog.Logger) error {
+	_, used, err := db.GetNode(ctx, storeUsedNode)
+	if err != nil {
+		return err
+	}
+	_, initialised, err := db.GetNode(ctx, "initialised_at") // init and recover make the store
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		if used || initialised {
+			return fmt.Errorf("store directory %s is missing, though this node has used it: check that its disk is mounted. "+
+				"If you deleted it and want to start with an empty store, run `mkdir -m 700 %s` as the user lendisk runs as", dir, dir)
+		}
+		if err := a.checker().Prepare(dir, floor); err != nil {
+			return err
+		}
+		log.Warn("made an empty store: the database is new and there was none; if you expected your backups here, stop lendisk and check that the data directory is mounted", "path", dir)
+	} else if err := a.checker().Check(dir, floor); err != nil {
+		return err
+	}
+	if used {
+		return nil
+	}
+	return db.SetNode(ctx, storeUsedNode, a.now().UTC().Format(time.RFC3339))
 }
 
 // listenLoopback listens on addr and refuses an address that is not

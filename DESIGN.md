@@ -866,7 +866,8 @@ otherwise `init` refuses, naming the directory and a foreign entry:
 it is used for other things, such as `$HOME` with `./lendisk.toml`,
 and lendisk does not change its permissions (`cli.ensureDir`, #53).
 The store directory gets the same treatment in `store.Prepare`
-(EP-12), stricter: generic buckets hold plaintext, so an existing
+(EP-12; from `init`, `recover`, and `serve` when it makes the store of
+an emptied data directory), stricter: generic buckets hold plaintext, so an existing
 store others can reach is set to 0700 only when it is empty, and
 otherwise refused with a `chmod 700` hint. Bucket naming: the node's own buckets keep their names. A borrower
 never sends a bucket's own name to a lender (SEC-16); it sends the
@@ -2610,7 +2611,21 @@ upstream bucket is Q-V.
   `XattrMeta.Test`) and the free-space floor (`statfs`, as a percentage
   of the filesystem or a size) on the store directory, before showing
   the phrase, and refuses otherwise, naming the filesystem from its
-  `statfs` magic number. `serve` repeats the check at start. Post-v1, on `s3`, it
+  `statfs` magic number. `serve` repeats the check at start
+  (`cli.openStore`). If the store directory is missing, what it does
+  depends on whether the database has known a store: the node table
+  holds `initialised_at` (set by `init` and `recover`, which make the
+  store) or `store_used` (set by the first start that passes the check,
+  in both roles; the store marker of EP-14 would not do, since a
+  lender-only node has none). If it has not, as after the data
+  directory was emptied, `serve` makes the directory with
+  `store.Prepare` and logs a warning; if it has, `serve` refuses, since
+  the disk may not be mounted and an empty store in its place would take
+  the backups, and says to check the mount or make the directory
+  (`TestServeMakesTheStoreOfAnEmptiedDataDirectory`,
+  `TestServeRefusesAStoreThatIsGone`). A data directory that is itself
+  not mounted has no database either and so starts empty, which is what
+  the warning is for. Post-v1, on `s3`, `init`
   would run the copy probe (D15) and warn when the endpoint is not on
   the local network. `status` reports the pinned versitygw and tailcat
   versions, read from the binary's build information
@@ -2717,7 +2732,8 @@ upstream bucket is Q-V.
       `state.NodeMarkerMissing`) and raises `store_marker_missing`
       (§3.8). The fix, after checking the mount, is `touch` on the path;
       the next pass clears the alert
-      (`TestMissingStoreMarkerStopsReconciling`);
+      (`TestMissingStoreMarkerStopsReconciling`). A store directory
+      that is missing whole when `serve` starts is EP-12's case;
     - a bucket whose directory is gone (`NoSuchBucket`) is skipped,
       logged as a warning;
     - the delete limit (`store.reconcile_delete_limit`, a percentage,

@@ -230,7 +230,7 @@ Files:
 | `<config>/profiles/` | | optional custom backup-tool profiles (`*.toml`) |
 | `<config>/locks/` | 0700 | the lock `peer add` takes while redeeming |
 | `<data>/lendisk.db` | 0600 | SQLite state: everything lendisk creates or learns, including each bucket's credential and each friendship. Migrated forward automatically; a copy `lendisk.db.schema-<n>.bak` is kept before each migration |
-| `<data>/store/` | 0700 | one directory per bucket, holding the backup tool's files as plain files (metadata in xattrs), plus what you lend friends, under `lent-…` buckets. With lendisk stopped, `restic -r <data>/store/<bucket>` opens the repository. Don't change files here while lendisk runs |
+| `<data>/store/` | 0700 | one directory per bucket, holding the backup tool's files as plain files (metadata in xattrs), plus what you lend friends, under `lent-…` buckets. With lendisk stopped, `restic -r <data>/store/<bucket>` opens the repository. Don't change files here while lendisk runs. Made by `init`, and by `serve` if you emptied the whole data directory; if only `store/` is missing, `serve` stops, since its disk may not be mounted |
 | `<data>/store/.lendisk/store-marker` | 0600 | made by the daemon's first reconcile; while it is missing (an unmounted or replaced store) nothing is reconciled, so an empty directory never deletes your backup at friends. If the store is right, `touch` it back |
 | `<data>/store/.lendisk/manifests/` | 0700 | each friend's encrypted node manifest, which it fetches to recover |
 | `<data>/store/lent-…/.lendisk/tomb/` | 0700 | what a friend deleted, kept until the retention window ends; a direct reader of the bucket ignores it |
