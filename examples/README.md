@@ -10,8 +10,8 @@ and every setting shown somewhere, set or commented out.
 The image is built from the `Dockerfile` at the repository root
 (distroless, user 65532, no shell); nothing is published yet, so
 `ghcr.io/lendisk/lendisk` stands for an image you build with
-`docker build -t ghcr.io/lendisk/lendisk:0.10 .` after the build step
-the Dockerfile describes.
+`docker build -t ghcr.io/lendisk/lendisk:0.10 .`, which compiles
+lendisk itself.
 
 | Folder | Who | What it shows |
 |---|---|---|

@@ -44,8 +44,9 @@ CGO_ENABLED=0 go build -o lendisk ./cmd/lendisk
 ```
 
 The unit runs lendisk as an unprivileged user; its comments give the
-install steps. For a container, the `Dockerfile` packs the binary on a
-distroless base (`dist/linux-amd64/lendisk`, then `docker build .`);
+install steps. For a container, `docker build -t lendisk .` compiles
+lendisk and packs it on a distroless base, with no Go on the host (add
+`--platform linux/arm64` to build a Raspberry Pi's image elsewhere);
 run it with every capability dropped and a read-only root, as
 [examples/](examples/) does.
 

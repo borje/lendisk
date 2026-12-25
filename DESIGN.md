@@ -8097,14 +8097,22 @@ the handler's own reads and is never cancelled; nothing below
   `RestrictAddressFamilies` allows IP, unix and netlink. The tunnel's
   direct paths and an `interface` entry of `endpoint.listen` list the
   host's addresses, and Go does that over netlink.
-  *The container image* is `Dockerfile` at the root: the build job's
+  *The container image* is `Dockerfile` at the root: the static
   binary on `gcr.io/distroless/static-debian13:nonroot`, pinned by
   digest, user 65532. The base adds the CA certificates (overflow
   targets, relay maps, webhooks) and time zones (`replication.schedule`
   is local time), and nothing that runs: there is no shell, so an
-  alert hook in the container is a static program. The image has no
-  RUN step, so CI's `image` job builds all three platforms without
-  emulation. It keeps the image as an OCI archive artefact.
+  alert hook in the container is a static program. The binary comes
+  from one of two stages, chosen by the build argument `BINARY`.
+  `source`, the default, compiles it in a `golang` image pinned by
+  digest, so `docker build .` needs no Go on the host; the compiler runs
+  on the building machine's architecture and cross-compiles. `prebuilt`
+  takes the build job's binaries. No RUN step runs on the target
+  platform, so all three platforms build without emulation. CI's
+  `image` job uses `prebuilt`, checks that each platform's image holds
+  the build job's binary byte for byte, and keeps the image as an OCI
+  archive artefact. Its `image-from-source` job builds the default for
+  every platform and keeps nothing. Both run the smoke test below.
   `.github/image-smoke.sh` then runs the amd64 image as the compose
   examples do (`--user`, `--cap-drop ALL`, no-new-privileges,
   `--read-only` with a tmpfs `/tmp`, host network). It initialises a

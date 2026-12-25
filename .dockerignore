@@ -1,3 +1,9 @@
-# The image needs only the cross-built binaries (see Dockerfile).
+# The image needs only the source it compiles, or the cross-built
+# binaries (see Dockerfile).
 *
+!go.mod
+!go.sum
+!cmd
+!internal
+**/*_test.go
 !dist/linux-*/lendisk

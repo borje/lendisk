@@ -218,14 +218,43 @@ jobs:
       - name: build the image for every platform
         run: |
           chmod 0755 dist/linux-*/lendisk
-          docker buildx build --platform linux/amd64,linux/arm64,linux/arm/v7 \
+          docker buildx build --build-arg BINARY=prebuilt --platform linux/amd64,linux/arm64,linux/arm/v7 \
             --output type=oci,dest=lendisk-image.oci.tar .
+      - name: the image holds the build job's binaries
+        run: |
+          docker buildx build --build-arg BINARY=prebuilt --platform linux/amd64,linux/arm64,linux/arm/v7 \
+            --output type=local,dest=rootfs .
+          cmp dist/linux-amd64/lendisk rootfs/linux_amd64/usr/local/bin/lendisk
+          cmp dist/linux-arm64/lendisk rootfs/linux_arm64/usr/local/bin/lendisk
+          cmp dist/linux-armv7/lendisk rootfs/linux_arm_v7/usr/local/bin/lendisk
       - name: run it unprivileged with a read-only root
         run: |
-          docker buildx build --platform linux/amd64 --load -t lendisk:ci .
+          docker buildx build --build-arg BINARY=prebuilt --platform linux/amd64 --load -t lendisk:ci .
           .github/image-smoke.sh lendisk:ci
       - uses: actions/upload-artifact@v7
         with:
           name: lendisk-image
           path: lendisk-image.oci.tar
           if-no-files-found: error
+
+  # The same Dockerfile as a user runs it, `docker build .` with no
+  # binary at hand: it compiles lendisk itself, for every platform, and
+  # the amd64 image passes the same smoke test. Nothing is kept.
+  image-from-source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - name: compile for every platform
+        run: |
+          docker buildx build --build-arg VERSION="${GITHUB_SHA::12}" --platform linux/amd64,linux/arm64,linux/arm/v7 \
+            --output type=local,dest=rootfs .
+          check() { file "rootfs/$1/usr/local/bin/lendisk" | tee /dev/stderr | grep 'statically linked' | grep -q "$2"; }
+          check linux_amd64 x86-64
+          check linux_arm64 aarch64
+          check linux_arm_v7 'ARM, EABI5'
+      - name: run it unprivileged with a read-only root
+        run: |
+          docker buildx build --build-arg VERSION="${GITHUB_SHA::12}" --platform linux/amd64 --load -t lendisk:source .
+          docker run --rm lendisk:source --version | grep -F "${GITHUB_SHA::12}"
+          .github/image-smoke.sh lendisk:source
