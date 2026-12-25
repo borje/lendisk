@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # The race detector for every package but SQLite's (modernc.org is C
+  # translated to Go): instrumenting the engine made the database tests
+  # several times slower, and races inside it are not what they look for.
+  RACE: -race -gcflags=modernc.org/...=-race=false
+
 jobs:
   # Split in two: internal/cli alone takes most of a runner, and sharing
   # one with every other package made both slow enough that
@@ -57,13 +63,19 @@ jobs:
         if: matrix.part == 'rest'
       - name: go test (internal/cli)
         if: matrix.part == 'cli'
-        run: go test -race -timeout 60m ./internal/cli
+        # The skipped scenarios hold the one in-process gateway, and the
+        # overflow and overflow-versioned jobs run the same ones against
+        # Garage and RustFS. They are for local runs.
+        run: >-
+          go test $RACE -timeout 60m
+          -skip '^(TestScenarioOverflow|TestScenarioOverflowRetentionVersioned|TestScenarioOverflowRetentionUnversioned)$'
+          ./internal/cli
       - name: go test (every other package)
         if: matrix.part == 'rest'
-        run: go test -race -timeout 40m $(go list ./... | grep -v '/internal/cli$')
+        run: go test $RACE -timeout 40m $(go list ./... | grep -v '/internal/cli$')
       - name: SEC-11 test build (admission admits everyone; the middleware alone refuses)
         if: matrix.part == 'cli'
-        run: go test -race -tags admitall -run TestMiddlewareAloneRefusesStranger ./internal/cli
+        run: go test $RACE -tags admitall -run TestMiddlewareAloneRefusesStranger ./internal/cli
 
   # Scenario 12's first half against a real S3 provider (S3-1 to S3-3,
   # S3-7, #38): a Garage container, DESIGN §3.11's tier 2. The test
@@ -87,7 +99,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq restic
       - name: Garage
         run: .github/garage.sh lendisk-ci-garage "$RUNNER_TEMP/garage" >> "$GITHUB_ENV"
-      - run: go test -race -timeout 15m -run '^${{ matrix.test }}$' -v ./internal/cli
+      - run: go test $RACE -timeout 15m -run '^${{ matrix.test }}$' -v ./internal/cli
       - name: stop Garage
         if: always()
         run: docker rm -f lendisk-ci-garage
@@ -104,8 +116,8 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq restic
       - name: RustFS
         run: .github/rustfs.sh lendisk-ci-rustfs >> "$GITHUB_ENV"
-      - run: go test -race -timeout 5m -run 'TestAVersionedProviderUndeletesByCopyingTheVersionBeforeTheMarker|TestOverflowAddCreatesTheLifecycleRuleAtAProvider|TestACredentialThatMayNotDeleteKeepsTheObjectAtAProvider' -v ./internal/replica
-      - run: go test -race -timeout 15m -run 'TestScenarioOverflowRetentionAtAVersionedProvider' -v ./internal/cli
+      - run: go test $RACE -timeout 5m -run 'TestAVersionedProviderUndeletesByCopyingTheVersionBeforeTheMarker|TestOverflowAddCreatesTheLifecycleRuleAtAProvider|TestACredentialThatMayNotDeleteKeepsTheObjectAtAProvider' -v ./internal/replica
+      - run: go test $RACE -timeout 15m -run 'TestScenarioOverflowRetentionAtAVersionedProvider' -v ./internal/cli
       - name: stop RustFS
         if: always()
         run: docker rm -f lendisk-ci-rustfs

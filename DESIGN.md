@@ -8718,7 +8718,9 @@ of the `copies`, and the estimated cost (S3-7).
   since stdout goes to `$GITHUB_ENV`) before anything else is logged
   (#96). Locally the
   same scenarios run against versitygw with versioning on and off
-  (`TestScenarioOverflowRetentionVersioned`, `…Unversioned`);
+  (`TestScenarioOverflowRetentionVersioned`, `…Unversioned`, and
+  `TestScenarioOverflow` for scenario 12); CI's `test (cli)` job skips
+  these three, since the provider jobs run the same scenarios;
   `overflowtest` sets versitygw's `CopyObjectThreshold` to 5 GiB, since
   its default of 0 refuses every copy.
 - **S3-4** Buckets without versioning get lendisk-side tombstones: the
