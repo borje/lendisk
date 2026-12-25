@@ -1,6 +1,6 @@
 # lendisk — requirements
 
-Status: draft v0.11.9, 2026-12-25. Split out of SPEC v0.6 as v0.7; v0.8
+Status: draft v0.11.10, 2026-12-25. Split out of SPEC v0.6 as v0.7; v0.8
 admits a storage engine with its own on-disk format (P-5); v0.8.1 makes
 peer admission fail closed (SEC-10 to SEC-15); v0.9 admits an
 S3-compatible service the user names as the store, holding the node's
@@ -29,7 +29,9 @@ overflow target while friends cannot hold `copies` of the repository
 relay, after which a direct path needs none (NET-2, NET-3); v0.11.7
 says how scenario 10's forward refuses `restic prune`: at its first
 write, before any delete; v0.11.8 has every object at a friend
-challenged whole at least once a cycle, 30 days by default (VER-1a).
+challenged whole at least once a cycle, 30 days by default (VER-1a);
+v0.11.10 admits an optional local web page that shows status and
+changes nothing (OPS-9).
 The design decisions that were §3 of that document, and the
 implementation detail that was mixed into its §4, live in DESIGN.md.
 
@@ -273,13 +275,16 @@ automatic: what you lend in total equals what you get.
 
 - A single service for Linux, with every binary it needs shipped
   together, plus a container image for NAS appliances (COMPAT-2).
-- CLI plus one configuration file (OPS-6). No GUI and no web UI in v1.
+- CLI plus one configuration file (OPS-6). The only web UI in v1 is an
+  optional local page that shows status (OPS-9); it changes nothing.
 - macOS, Windows and FreeBSD are post-v1 as platforms for the node. A
   backup tool on any operating system may use a node over the local
   network (EP-17).
 
-*Rationale:* the first users already run restic and a homelab. A GUI would
-double the surface for no change in the core problem.
+*Rationale:* the first users already run restic and a homelab. A GUI
+that manages the node would double the surface for no change in the
+core problem. A page that only shows what `status` reports adds little,
+and answers "are my backups offsite?" at a glance.
 
 ## 4. Requirements
 
@@ -900,6 +905,25 @@ double the surface for no change in the core problem.
   under 256 MiB RSS when idle with a 1 TiB repository and 10 peers.
 - **OPS-8** Upgrades shall migrate state automatically and shall support
   downgrade by one minor version.
+- **OPS-9** The daemon should offer a web page that shows what OPS-1
+  requires of `lendisk status`, for a person to read in a browser. It is
+  off unless the user configures its address. Where it is offered:
+  - it shall listen on loopback only; any other address is refused at
+    start, and the setting is refused in the lender-only profile
+    (PEER-9);
+  - it shall change nothing: only requests that read are accepted;
+  - it shall answer only requests addressed to a loopback address or
+    `localhost`, so that a website open in the user's browser cannot
+    read it, and shall load nothing from any other host;
+  - it shall never show a secret (SEC-3), and shall not contradict
+    `lendisk status`.
+
+  It has no login: any user or program on the machine can read it,
+  which shall be documented. AC: with no address configured nothing
+  listens for it; a non-loopback address is refused at start; a request
+  naming another host, and one with a method that writes, are refused;
+  the page contains no bucket secret; and it agrees with
+  `lendisk status --json` read at the same state.
 
 ### 4.9 Security
 
@@ -947,8 +971,8 @@ double the surface for no change in the core problem.
 - **SEC-8** The daemon shall expose no listener beyond those this
   document names: the tool-facing endpoint on loopback and on any
   network address the user configures for it (EP-1, EP-5, EP-17),
-  metrics on loopback (OPS-4) and the lender-facing service on the peer
-  connection (NET-7).
+  metrics on loopback (OPS-4), the status page on loopback (OPS-9) and
+  the lender-facing service on the peer connection (NET-7).
   Administrative, web or other auxiliary listeners of any embedded or
   bundled component shall be disabled, and a listener a bundled
   component cannot run without shall bind loopback or a unix socket
@@ -1155,7 +1179,8 @@ the lender enforces them.
   data (EP-9).
 - An external bucket as a complete extra copy; external buckets are
   overflow only (§4.11).
-- GUI or web UI.
+- A GUI, or a web UI that changes anything or can be reached from
+  another machine without a tunnel the user sets up (OPS-9).
 - macOS, Windows, FreeBSD builds.
 - sftp as an endpoint.
 - Backup tools without an S3 backend (Borg, rdiff-backup).
@@ -1294,6 +1319,7 @@ current design (component behaviour, API assumptions) are in DESIGN.md
 
 ## 8. Changes
 
+- **v0.11.10 (2026-12-25)** OPS-9 added: an optional web page on loopback that shows what `status` reports, changes nothing and has no login. P-9, SEC-8 and §5 (out of scope) reworded to admit it; a web UI that changes anything stays out of v1 (#122). Decided by the user.
 - **v0.11.9 (2026-12-25)** OPS-6: settings are no longer all CLI flags, only those saying where a node is and how it logs; and the command that makes a node saves the settings it was given. EP-17 reworded to match (#121). Decided by the user.
 - **v0.11.8 (2026-11-10)** VER-1a: every object at a friend is challenged whole at least once a cycle (30 days by default), so a small silent loss that VER-1's daily sample of eight objects would miss for months is found within the cycle; opt-in per overflow target (#105). Decided by the user.
 - **v0.11.5 (2026-11-09)** REPL-12: for a bucket with `copies` ≥ 2, while friends cannot hold `copies` of the repository, each data object goes to `copies − 1` friends and one overflow target, so scenario 12's equal friends do not fill with second copies (#38, DESIGN Q-AD). Decided by the user.

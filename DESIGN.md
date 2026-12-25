@@ -7653,6 +7653,49 @@ the handler's own reads and is never cancelled; nothing below
   previous commit until there is a tag, makes a node and a bucket. This
   commit migrates it, adds a bucket and serves. The earlier binary then
   runs `status`, lists the new bucket, adds one and serves.
+- **OPS-9, the status page (#122; planned, not built).** Package `web`; the
+  daemon serves one HTML page on `web.listen` (`LENDISK_WEB_LISTEN`), a
+  loopback IP literal and port, empty and so off by default, for the
+  reasons given for `metrics.listen` (OPS-4). `Config.Validate` applies
+  the same address rule and refuses any value in the lender role
+  (PEER-9), and `serve` checks the bound address again
+  (`listenLoopback`, SEC-8).
+  - *One source.* The collection now inside `statusCmd` becomes a
+    function returning `Status`, read from one snapshot; `status`,
+    `status --json` and the page all render that value, so they cannot
+    disagree.
+  - *Requests.* `GET` and `HEAD` only (else 405). A `Host` other than a
+    loopback IP literal or `localhost`, with any port, is refused: that
+    stops DNS rebinding, and any port is accepted because an SSH tunnel
+    may use another. A reverse proxy that forwards its own name is
+    refused too. A `Content-Security-Policy` allows this origin only
+    and no framing.
+  - *Layout (chosen by the user, 2026-12-25, from three prototypes):
+    a list and a detail.* The list, beside the detail or a strip above it on a narrow
+    screen, names the overview, each bucket, friend and overflow
+    target, and this node. An entry shows the worst thing known about
+    it (`92% used`, `Offline`, `3 refused`), so the list never hides
+    an alert. The overview opens with whether every bucket is offsite,
+    then the pending alerts with a command to copy where one helps,
+    then a table of buckets and one of friends (quota both ways and
+    queue). What is rare (recovery, seeds, ended friendships) is on
+    the overview only while it applies. Each entry is a plain link to
+    its own URL, so the page works without JavaScript; one small
+    embedded script serves the copy buttons.
+  - *Rendering.* `html/template` and one stylesheet, embedded with
+    `go:embed`; no dependency, no build step and no file outside the
+    binary, so the read-only image needs no change. The page reloads
+    itself, and is in English like the CLI. Friends have no names in
+    `status`, so a friend is a shortened node ID with the whole ID to
+    copy.
+  - *Containers.* Supported with `network_mode: host` (D2), where the
+    container's loopback is the host's. On a bridge network the page
+    cannot be reached, even with a published port: lendisk could not
+    tell whether that port is published on the host's loopback or to
+    the whole network. From another machine, use an SSH tunnel.
+    Commands the page suggests are plain `lendisk …`; the README gives
+    the `docker exec` prefix, since lendisk does not know its
+    container's name.
 
 ### 3.9 Security
 
