@@ -451,6 +451,51 @@ func TestAnAbandonedSendResetsItsConnection(t *testing.T) {
 	}
 }
 
+// LEND-2: a send abandoned while it waits for the answer, its body
+// already taken whole by the tunnel, resets its connection too. The
+// body's watchdog has ended by then, and the transport's header timeout
+// closes the connection by itself; closed with a FIN, the lender would
+// read on behind what the tunnel still held, keep what it reserved and
+// answer every retry busy (CI's overflow scenario, 2026-12-25: 100 s).
+func TestASendAbandonedAwaitingItsAnswerResetsItsConnection(t *testing.T) {
+	self := newID(t)
+	resume := make(chan struct{})
+	type ended struct {
+		read int64
+		err  error
+	}
+	got := make(chan ended, 1)
+	f, _ := tunnelLenderWith(t, self, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path := strings.TrimSuffix(r.URL.Path, "/")
+		if strings.Count(path, "/") == 1 { // bucket create
+			return
+		}
+		<-resume // a lender busy elsewhere until the client has given up
+		n, err := io.Copy(io.Discard, r.Body)
+		got <- ended{n, err}
+	}), Options{DialTimeout: 20 * time.Second, StallTimeout: time.Second})
+	// Little enough for the tunnel's buffers to take whole, more than
+	// reaches a lender that is not reading.
+	body := make([]byte, 1<<20)
+	sum := sha256.Sum256(body)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	err := f.Put(ctx, Object{Bucket: "laptop", Key: "data/pack", Size: int64(len(body)), SHA256: hex.EncodeToString(sum[:]),
+		Body: bytes.NewReader(body)})
+	if err == nil || !strings.Contains(err.Error(), "awaiting response headers") {
+		t.Fatalf("a send the lender does not answer: %v", err)
+	}
+	close(resume)
+	select {
+	case e := <-got:
+		if e.err == nil || !strings.Contains(e.err.Error(), "connection reset") {
+			t.Fatalf("the lender read %d bytes of the abandoned body, then %v", e.read, e.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the lender still reads the abandoned body 5 s on")
+	}
+}
+
 // #89, LEND-2: a send abandoned mid-body, retried within a few seconds,
 // succeeds. The lender is the gateway's reservation in small: a put
 // holds one while its body is read, and a put arriving meanwhile is

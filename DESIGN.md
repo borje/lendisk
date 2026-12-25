@@ -3769,7 +3769,16 @@ upstream bucket is Q-V.
   `TestARetryAfterAnAbandonedSendSucceeds`; end to end through the
   tunnel, the bridge and `Lending.reserve`, with the lender's store
   stalled by the test hook `gateway.Gateway.BeforeRead`:
-  `TestALenderFreesAnAbandonedSendsReservationWithinSeconds`, #93). The connection is
+  `TestALenderFreesAnAbandonedSendsReservationWithinSeconds`, #93).
+  A send given up while it waits for its answer, its body already
+  taken whole by the tunnel, is reset too: the watchdog has ended
+  with the body, and it is the HTTP transport that closes the
+  connection, at its header timeout or a cancel, so a friend's
+  connection (`replica.answerFirst`) resets when it is closed with
+  nothing read since the last write
+  (`TestASendAbandonedAwaitingItsAnswerResetsItsConnection`; before,
+  one such send kept a friend busy for 100 s, and every place's
+  metadata behind the barrier with it). The connection is
   forgotten once the transport puts it back in its pool (the trace's
   `PutIdleConn`) or the request has returned, so a stall noticed on
   the last slow read never resets a connection another request may
@@ -8698,7 +8707,7 @@ of the `copies`, and the estimated cost (S3-7).
   a Garage container (`.github/garage.sh`, the image pinned at
   v2.5.0); the test skips without its `LENDISK_TEST_OVERFLOW_*`
   variables. #39 adds `TestScenarioOverflowRetentionAtAnUnversionedProvider`
-  to that job, and an `overflow-versioned` job against RustFS
+  to that job (a runner for each of the two), and an `overflow-versioned` job against RustFS
   (`.github/rustfs.sh`, `rustfs/rustfs:1.0.3`, a bucket with
   versioning made through the AWS CLI; `LENDISK_TEST_OVERFLOW_VERSIONED_*`)
   running `TestAVersionedProviderUndeletesByCopyingTheVersionBeforeTheMarker`,

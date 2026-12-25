@@ -67,9 +67,17 @@ jobs:
 
   # Scenario 12's first half against a real S3 provider (S3-1 to S3-3,
   # S3-7, #38): a Garage container, DESIGN §3.11's tier 2. The test
-  # skips everywhere else.
+  # skips everywhere else. One runner per scenario: seven race-built
+  # daemons on one ran it short of CPU, and sends timed out.
   overflow:
+    name: overflow (${{ matrix.scenario }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { scenario: placement, test: TestScenarioOverflowAtAnExternalProvider }
+          - { scenario: retention, test: TestScenarioOverflowRetentionAtAnUnversionedProvider }
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -79,7 +87,7 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq restic
       - name: Garage
         run: .github/garage.sh lendisk-ci-garage "$RUNNER_TEMP/garage" >> "$GITHUB_ENV"
-      - run: go test -race -timeout 15m -run 'TestScenarioOverflowAtAnExternalProvider|TestScenarioOverflowRetentionAtAnUnversionedProvider' -v ./internal/cli
+      - run: go test -race -timeout 15m -run '^${{ matrix.test }}$' -v ./internal/cli
       - name: stop Garage
         if: always()
         run: docker rm -f lendisk-ci-garage

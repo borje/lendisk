@@ -3,6 +3,7 @@ package cli
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -28,9 +29,7 @@ func TestScenarioOverflowRetentionUnversioned(t *testing.T) {
 // CI runs RustFS with a versioned bucket (.github/rustfs.sh, the
 // LENDISK_TEST_OVERFLOW_VERSIONED_* variables) and Garage without
 // versioning (.github/garage.sh, LENDISK_TEST_OVERFLOW_*); each test
-// skips without its variables. Their window is longer: a prune and the
-// drains after it take several seconds on a CI runner, and the held
-// deletes must not come due before the test has looked (#40).
+// skips without its variables.
 func TestScenarioOverflowRetentionAtAVersionedProvider(t *testing.T) {
 	srv := providerFromEnv(t, "LENDISK_TEST_OVERFLOW_VERSIONED_", ".github/rustfs.sh")
 	scenarioOverflowRetention(t, srv, fmt.Sprintf("ci/%d", time.Now().UnixNano()), true, providerWindow)
@@ -41,12 +40,12 @@ func TestScenarioOverflowRetentionAtAnUnversionedProvider(t *testing.T) {
 	scenarioOverflowRetention(t, srv, fmt.Sprintf("ci/%d", time.Now().UnixNano()), false, providerWindow)
 }
 
-// providerWindow is the retention window of every retention scenario:
-// long enough that a slow or loaded runner checks the target before the
-// held deletes come due (an 8 s window ran out on CI, 2026-11-10; a
-// 30 s one twice on 2026-11-11, the prune to the check and to the
-// undelete's claim taking 48-49 s).
-const providerWindow = 2 * time.Minute
+// providerWindow is the retention window of every retention scenario.
+// The test ends it by moving the daemon's clock (envClock), not by
+// waiting, so it is long enough that no runner, however slow or loaded,
+// lets the held deletes come due before the test has looked (windows of
+// 8 s and 30 s ran out on CI, 2026-11-10 and 2026-11-11).
+const providerWindow = 10 * time.Minute
 
 // replacedSince waits for n's daemon to finish a re-placement pass that
 // began after since (its passes run every envReplaceEvery).
@@ -91,7 +90,19 @@ func providerFromEnv(t *testing.T, prefix, script string) *overflowtest.Server {
 // passed.
 func scenarioOverflowRetention(t *testing.T, srv *overflowtest.Server, root string, versioned bool, window time.Duration) {
 	env := overflowEnv(srv)
-	f := newCircleWith(t, 2, "200M", nil, append(envList(env), envReplaceEvery+"=2s")...)
+	clock := filepath.Join(t.TempDir(), "clock")
+	// ahead moves A's daemon's clock d ahead of real time, in one step:
+	// a half-written file would read as no offset.
+	ahead := func(d time.Duration) {
+		t.Helper()
+		if err := os.WriteFile(clock+".new", []byte(d.String()), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(clock+".new", clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f := newCircleWith(t, 2, "200M", nil, append(envList(env), envReplaceEvery+"=2s", envClock+"="+clock)...)
 	f.an.env = env
 	code, out, errOut := f.an.run("", "", "overflow", "add", "s3", "b2", "--endpoint", srv.Endpoint, "--bucket", srv.Bucket,
 		"--prefix", root, "--region", srv.Region, "--max-bytes", "200M", "--retention", window.String())
@@ -210,8 +221,10 @@ func scenarioOverflowRetention(t *testing.T, srv *overflowtest.Server, root stri
 		return
 	}
 	{
-		// The cancelled deletes are never sent, past their window.
-		time.Sleep(window + 2*time.Second)
+		// The cancelled deletes are never sent, past their window: the
+		// target's sender looks for deletes due at every poll.
+		ahead(window + 2*time.Second)
+		time.Sleep(5 * time.Second)
 		if back, err := srv.Keys(t.Context(), prefix); err != nil || len(back) != len(before) {
 			t.Fatalf("after the window: %d keys of %d (%v)", len(back), len(before), err)
 		}
@@ -222,7 +235,8 @@ func scenarioOverflowRetention(t *testing.T, srv *overflowtest.Server, root stri
 		if now, _ := srv.Keys(t.Context(), prefix); len(now) != len(before) {
 			t.Fatalf("deletes sent before the window ended: %d of %d keys left", len(now), len(before))
 		}
-		within(t, window+90*time.Second, "the held deletes sent after the window", func() bool {
+		ahead(2 * (window + 2*time.Second))
+		within(t, 90*time.Second, "the held deletes sent after the window", func() bool {
 			now, err := srv.Keys(t.Context(), prefix)
 			return err == nil && len(dataKeys(now)) == 0 && f.an.status().Capacity.Overflow[0].Tombstones == 0
 		})
